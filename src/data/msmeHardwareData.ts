@@ -70,7 +70,7 @@ export const HARDWARE_FUNCTIONS: HardwareFunctionSpec[] = [
         tier: 'budget',
         tierLabel: 'Tier 1 · Budget',
         componentName: 'Raspberry Pi 4 Model B (4 GB) + 32 GB MicroSD + Heatsink',
-        specs: 'Quad-core Cortex-A72, CPU ONNX Runtime (~1–3 FPS TinyUNetV4)',
+        specs: 'Quad-core Cortex-A72, CPU ONNX Runtime (~1–3 FPS ScratchUNetSE_v5)',
         interface: 'USB 3.0 / GPIO / Ethernet',
         ipRating: 'Open / ABS Case',
         costInrLow: 6500,
@@ -755,7 +755,7 @@ export const MSME_ONBOARDING_STAGES = [
     step: '05',
     title: 'Train/Swap Real Local Model',
     duration: 'Weeks 4–6',
-    detail: 'Collect 200–500 labeled photos from YOUR actual cuts and lighting, retrain `Slaughterbot_v4_Colab.ipynb`, and load the exported `.onnx` model.',
+    detail: 'Collect 200–500 labeled photos from YOUR actual cuts and lighting, retrain `Slaughterbot_v5_Scratch_Colab.ipynb`, and load the exported `.onnx` models.',
   },
   {
     step: '06',

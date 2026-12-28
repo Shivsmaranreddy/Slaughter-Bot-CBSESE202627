@@ -1,6 +1,7 @@
 import type { MuttonCutId } from '../data/muttonCuts';
 
 export type AppTab =
+  | 'presenter'
   | 'digital-twin'
   | 'how-it-works'
   | 'goat-to-plate'

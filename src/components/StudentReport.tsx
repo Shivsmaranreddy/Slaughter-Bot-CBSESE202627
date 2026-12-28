@@ -13,11 +13,11 @@ const REPORT_SECTIONS = {
   principles: [
     'Physics: Electromagnetic effect of electric current, working principle of 12V DC motors, Fleming’s left-hand rule, rotational motion and torque (τ = Fd, P = τω), electrical power (P = VI), reflection of light, sound waves, ultrasonic waves, and time-of-flight distance estimation (d = vt/2).',
     'Mathematics: Percentages, probability, statistical summaries, RGB image matrices, pixel-level mask mapping, measurement uncertainty, and comparative evaluation metrics.',
-    'Computer Science & AI: Convolutional Neural Networks (MobileNetV3-Small for image classification), Encoder–Decoder segmentation (Tiny U-Net with skip connections), Residual CNNs for ultrasound-like grayscale B-mode images, 12-feature acoustic signal extraction, multimodal feature fusion with availability flags, 3D voxel modelling (24 × 24 × 18 = 10,368 voxels), and multi-agent Reinforcement Learning (IPPO and MAPPO).',
+    'Computer Science & AI: From-scratch Convolutional Neural Networks (ConvNeXtMini for texture classification & MobileNetV3 baseline), Encoder–Decoder segmentation with Squeeze-and-Excitation attention (ScratchUNetSE_v5), differential blade anomaly inspection (SiameseBladeDiff + offline edge/oxide CV), Residual CNNs for ultrasound-like grayscale B-mode images, 12-feature acoustic FFT extraction with calibrated MLP + Decision-Stump Ensemble, multimodal feature fusion with availability flags, 3D voxel modelling (24 × 24 × 18 = 10,368 voxels), and multi-agent Reinforcement Learning (IPPO and MAPPO).',
   ],
   materialsExhibit: [
-    'Software & Development Tools: Python notebook environment, deep-learning libraries, interactive HTML/React + Three.js + WebGL digital twin web application, and Tailwind CSS dashboard interface.',
-    'Simulated Synthetic Dataset: Approximately 240 computer-generated sample records in the notebook containing synthetic RGB images, pixel segmentation masks, mathematically generated grayscale B-mode ultrasound-like images, and simulated acoustic waveforms.',
+    'Software & Development Tools: Free Google Colab T4 notebook (Slaughterbot_v5_Scratch_Colab.ipynb), pure-TypeScript Node.js from-scratch trainer, interactive React + Three.js + WebGL digital twin, ONNX Runtime Web (WASM) with IndexedDB persistence, WebSerial USB gateway, and Tailwind CSS dashboard interface.',
+    'Simulated Synthetic Dataset (SYNTHETIC_ONLY): 1,200 computer-generated sample records (Modes A–H) with mass-closure error 4.44e-16, containing synthetic RGB images, 6-class pixel segmentation masks, grayscale B-mode ultrasound-like images, and 16 kHz tap resonance waveforms.',
     'Proposed Future Physical Prototype Hardware (not connected in current software version): Stainless steel/aluminium supporting frame, two independent conveyor belt assemblies, four 12V DC geared motors with dual motor drivers, Raspberry Pi 4 Model B controller, overhead RGB camera and blade inspection camera, ultrasound and acoustic demonstration modules, corrosion sensor module, transparent acrylic safety enclosure, emergency stop switch, and status indicator lights.',
   ],
   materialsTools: [
@@ -39,10 +39,10 @@ const REPORT_SECTIONS = {
   ],
   procedureSteps: [
     'Initialize the project by opening the Python notebook or the interactive SLAUGHTER BOT web dashboard in a browser.',
-    'Generate synthetic sample data consisting of RGB images, segmentation masks, grayscale ultrasound-like B-mode images, and simulated acoustic waveforms (~240 synthetic sheep/goat samples in the notebook).',
-    'Prepare each modality by organizing images into numerical arrays, extracting 12 numerical features from the acoustic waveform, and recording modality availability indicators.',
-    'Pass the synthetic RGB image through MobileNetV3-Small to demonstrate image-level classification and through Tiny U-Net (encoder, decoder, and skip connections) to demonstrate pixel-level segmentation.',
-    'Process the simulated acoustic features through the acoustic neural branch and the ultrasound-like image through the residual CNN branch to obtain separate feature representations.',
+    'Generate 1,200 synthetic sample records (Modes A–H) consisting of RGB images, 6-class segmentation masks, grayscale ultrasound-like B-mode images, and 16 kHz acoustic waveforms with zero pretrained weights.',
+    'Prepare each modality by splitting video frames into R/G/B pixel matrices, extracting 12 FFT features from the acoustic waveform, and recording modality availability indicators.',
+    'In Vision Models, inspect both Meat Tissue Cuts (offline multi-feature CV, online AI, or ScratchUNetSE_v5 ONNX) and Blade Edge Inspection (offline edge-nick/rust/glare CV or SiameseBladeDiff ONNX).',
+    'Process the 12 acoustic FFT features through the live calibrated v5 MLP (T=2.5) + Decision-Stump Ensemble (67.2% stumps → 70.6% MLP → 73.9% ensemble held-out on synthetic test split).',
     'Combine both learned representations in the Multimodal Fusion stage alongside four availability states (both active, acoustic only, ultrasound only, or neither active). Note that this pipeline runs independently of the planning agents.',
     'Build and render the 3D digital twin: inspect the dual-conveyor machine model, run the 10-stage automated or manual workflow, and explore internal synthetic layers (Lean, Fat, and Fascia across a 24 × 24 × 18 = 10,368 voxel concept).',
     'Simulate post-cut blade health monitoring by toggling scenarios (healthy, minor/major chipping, rust, camera failure, sensor failure, uncertain glare, and emergency stop) and verifying that abnormal states halt the virtual line, log the event, and require manual confirmation before restart.',

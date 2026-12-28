@@ -117,7 +117,7 @@ export const MACHINE_COMPONENTS: MachineComponentSpec[] = [
     purpose: 'Captures external surface color, texture, geometry, and visible anomaly cues of the sample.',
     scientificPrinciple: 'Reflection of light, optical lens focusing, and CMOS digital RGB image matrix formation.',
     workingExplanation: 'Mounted on a rigid gantry directly above Belt 1 with uniform ring illumination to reduce harsh shadows before image preprocessing.',
-    importance: 'Supplies spatial color information used by the proposed MobileNetV3 and U-Net software pipelines.',
+    importance: 'Supplies spatial color information used by the offline Spectral CV, ConvNeXtMini, and ScratchUNetSE_v5 pipelines.',
     statusLabel: 'Optical Feed Active (Simulated)',
     anchorPosition: [-2.05, 2.55, 0],
   },

@@ -199,7 +199,7 @@ const BENCHMARK_SYSTEMS: BenchmarkSystem[] = [
     limitations:
       'Requires large expert-annotated, chemically assayed ground-truth datasets; aligning multi-sensor spatial coordinates (image registration) remains error-prone in real lines.',
     relevanceToProject:
-      'Current Stage: Directly informs the proposed MobileNetV3 + U-Net + multimodal concept shown in the AI Lab.',
+      'Current Stage: Directly informs our from-scratch v5 ScratchUNetSE_v5 + ConvNeXtMini + offline spectral CV pipeline in the AI Lab.',
     hardwareRelation:
       'Complete Hardware: Running real quantized MobileUNetV3 on a Raspberry Pi 4B is feasible for low-FPS tests once annotated datasets are collected, though slower than GPU/TPU rigs.',
     sourceLabel: 'mdpi.com',
@@ -370,9 +370,9 @@ const CURRENT_STANDS_OUT = [
 
 const CURRENT_FAILS = [
   {
-    title: 'Zero Physical Hardware or Real-World Validation',
+    title: 'Synthetic-Only Data & No Physical Machine Validation Yet',
     detail:
-      'No physical motors, conveyors, cameras, or sensors are connected yet. There is no labeled meat/blade dataset, no trained MobileNetV3/U-Net weights, and zero measured Dice/IoU/F1 accuracy or real throughput data.',
+      'All core AI demos run live offline (1,200 synthetic cuts, v5 Acoustic Ensemble at 73.9%, Offline Meat & Blade CV, and IPPO/MAPPO RL policies), but no physical conveyors/motors are wired and real-world meat/blade field data has not yet been collected for production certification.',
   },
   {
     title: 'Simulated Telemetry (No True Bi-Directional Sync)',
@@ -459,8 +459,8 @@ const HARDWARE_FAILS = [
 
 const UPGRADE_ROADMAP = [
   {
-    gap: 'No real dataset or trained weights',
-    nextStep: 'Collect labeled photos of synthetic silicone phantoms + stainless test blades (healthy, scratched, rusted, chipped) and train quantized MobileNetV3 / MobileUNetV3 models; report real IoU, precision & recall.',
+    gap: 'Synthetic-to-real domain shift',
+    nextStep: 'Run Slaughterbot_v5_Scratch_Colab.ipynb on T4 for initial ONNX weights, then collect 500–2,000 real FSSAI-compliant shop photos + stainless test blades (healthy, scratched, rusted, chipped) to fine-tune ScratchUNetSE_v5, ConvNeXtMini & SiameseBladeDiff.',
   },
   {
     gap: 'Ultrasound air-gap physics limit',

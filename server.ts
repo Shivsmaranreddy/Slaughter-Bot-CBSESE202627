@@ -11,9 +11,13 @@ const ROOT = process.cwd();
 const DOWNLOAD_ALLOWLIST = new Set([
   'Slaughterbot_v4_Colab.ipynb',
   'Slaughterbot_v4_PreRun_Outputs.zip',
+  'Slaughterbot_v5_Scratch_Colab.ipynb',
+  'Slaughterbot_v5_Scratch_ModelPack.zip',
   'exhibition_run.json',
   'rl_policies.json',
   'acoustic_model.json',
+  'acoustic_model_v5.json',
+  'v5_metrics_summary.json',
   'synthetic_meat_multimodal.csv',
 ]);
 

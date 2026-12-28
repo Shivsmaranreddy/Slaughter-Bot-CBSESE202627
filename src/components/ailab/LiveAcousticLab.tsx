@@ -351,25 +351,44 @@ export const LiveAcousticLab: React.FC<LiveAcousticLabProps> = ({
           <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-[#0b1830]">
             <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-white">
               <Radio className="h-4 w-4 text-cyan-600 dark:text-cyan-400" />
-              Live AcousticBranch MLP Output (12 → 32 → 3)
+              {acousticPred?.usedEnsemble
+                ? 'Live v5 Acoustic Ensemble (78% MLP + 22% Stumps)'
+                : 'Live AcousticBranch MLP Output (12 → 32 → 3)'}
             </div>
             <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-              Executed in real time using the trained neural weights &amp; scaler (<code className="font-mono">acoustic_model.json</code>).
+              {acousticModel?.format === 'SB5-acoustic-mlp' ? (
+                <>
+                  Running <code className="font-mono">acoustic_model_v5.json</code> from scratch (1,200 cuts,{' '}
+                  <strong>T={acousticPred?.temperature ?? 2.5}</strong> calibrated,{' '}
+                  <strong>{((acousticModel.ensemble_accuracy ?? 0.739) * 100).toFixed(1)}%</strong> held-out).
+                </>
+              ) : (
+                <>
+                  Executed in real time using loaded weights (<code className="font-mono">{acousticModel?.format ?? 'acoustic_model_v5.json'}</code>).
+                </>
+              )}
             </p>
 
             {acousticPred ? (
               <div className="mt-4 space-y-2.5">
                 {TIERS.map((tier, idx) => {
                   const p = acousticPred.probs[idx] ?? 0;
+                  const mp = acousticPred.mlpProbs?.[idx];
+                  const sp = acousticPred.stumpProbs?.[idx];
                   const best = acousticPred.tier === tier;
                   return (
                     <div key={tier} className="space-y-1">
-                      <div className="flex justify-between text-xs">
+                      <div className="flex justify-between gap-2 text-xs">
                         <span className={best ? 'font-semibold text-cyan-700 dark:text-cyan-300' : 'text-slate-600 dark:text-slate-400'}>
                           {formatTier(tier)}
                         </span>
                         <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-white">
                           {(p * 100).toFixed(1)}%
+                          {acousticPred.usedEnsemble && mp !== undefined && sp !== undefined && (
+                            <span className="ml-1.5 text-[10px] font-normal text-slate-500 dark:text-slate-400">
+                              (MLP {(mp * 100).toFixed(0)} / St {(sp * 100).toFixed(0)})
+                            </span>
+                          )}
                         </span>
                       </div>
                       <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">

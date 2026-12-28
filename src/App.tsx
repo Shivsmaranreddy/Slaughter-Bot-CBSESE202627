@@ -8,10 +8,15 @@ import {
   X,
   OctagonX,
   Printer,
+  Play,
+  ChevronLeft,
+  ChevronRight,
+  Wifi,
+  WifiOff,
 } from 'lucide-react';
 import { DigitalTwin3D } from './components/DigitalTwin3D';
 import { BladeHealthLab } from './components/BladeHealthLab';
-import { AILaboratory } from './components/AILaboratory';
+import { AILaboratory, type AISubTab } from './components/AILaboratory';
 import { IndustrialDashboard } from './components/IndustrialDashboard';
 import { ExperimentsLab } from './components/ExperimentsLab';
 import { ResearchAndPrinciples } from './components/ResearchAndPrinciples';
@@ -19,7 +24,9 @@ import { WorkingPrincipleStepper } from './components/WorkingPrincipleStepper';
 import { StudentReport } from './components/StudentReport';
 import { ExistingTechReport } from './components/ExistingTechReport';
 import { GoatToPlate } from './components/GoatToPlate';
-import { MSMESetupHub } from './components/MSMESetupHub';
+import { MSMESetupHub, type MsmeSubTab } from './components/MSMESetupHub';
+import { PresenterStudio } from './components/PresenterStudio';
+import { PWAInstallButton, OfflineIndicator } from './components/PWAInstallButton';
 import { BatchReportModal } from './components/BatchReportModal';
 import { MUTTON_CUTS, MUTTON_CUT_MAP, type MuttonCutId } from './data/muttonCuts';
 import {
@@ -39,6 +46,7 @@ function nowTime() {
 }
 
 const NAV_TABS: { id: AppTab; label: string }[] = [
+  { id: 'presenter', label: 'Present & Demo' },
   { id: 'digital-twin', label: '3D Twin' },
   { id: 'how-it-works', label: 'How It Works' },
   { id: 'goat-to-plate', label: 'Goat to Plate' },
@@ -52,9 +60,91 @@ const NAV_TABS: { id: AppTab; label: string }[] = [
   { id: 'student-report', label: 'Student Report' },
 ];
 
+const SHOP_DEMO_STEPS: {
+  title: string;
+  cue: string;
+  tab: AppTab;
+  aiSub?: AISubTab;
+  msmeSub?: MsmeSubTab;
+}[] = [
+  {
+    title: '1. Opening Shift & Safety SOP',
+    cue: 'Walk through the hardwired E-Stop test, belt hygiene, and camera glass check before starting any line.',
+    tab: 'msme-hub',
+    msmeSub: 'sop',
+  },
+  {
+    title: '2. Scan Meat (Camera / Video → RGB)',
+    cue: 'Capture a rear-cam photo or video frame; show the live R/G/B channel split & Offline Smart Vision mask.',
+    tab: 'ai-lab',
+    aiSub: 'live-vision',
+  },
+  {
+    title: '3. Sound FFT & Missing-Sensor Fusion',
+    cue: 'Demonstrate the trained Acoustic MLP (12 FFT features → 3 quality tiers) and explain missing-modality dropout.',
+    tab: 'ai-lab',
+    aiSub: 'live-acoustic',
+  },
+  {
+    title: '4. From-Scratch Dataset & Closure Proof',
+    cue: 'Show how 1,200+ procedural cuts enforce strict mass closure (<1e-15 error) with zero external/pretrained data.',
+    tab: 'ai-lab',
+    aiSub: 'live-dataset',
+  },
+  {
+    title: '5. 3D Digital Twin & Blade Health Faults',
+    cue: 'Rotate the 3D assembly, inject a blade chip or corrosion alert, and prove E-Stop halts drives immediately.',
+    tab: 'digital-twin',
+  },
+  {
+    title: '6. Multi-Agent RL Scheduling',
+    cue: 'Compare trained IPPO & MAPPO shift policies handling heat stress, demand surges, and tight budgets.',
+    tab: 'ai-lab',
+    aiSub: 'live-rl',
+  },
+  {
+    title: '7. Live Hardware I/O (WebSerial & Bridge)',
+    cue: 'Show real rear/front camera test, live mic FFT meter, direct USB WebSerial, and edge_bridge_msme.py.',
+    tab: 'msme-hub',
+    msmeSub: 'connect',
+  },
+  {
+    title: '8. 3-Tier Costs, Models & ROI Payback',
+    cue: 'Switch Budget / MSME Standard / Industrial tiers, show the live payback estimate, and export the BOM CSV.',
+    tab: 'msme-hub',
+    msmeSub: 'hardware',
+  },
+];
+
+const JUDGE_QA_CARDS = [
+  {
+    q: 'Why build models from scratch on synthetic data instead of downloading pretrained weights?',
+    a: 'Full IP ownership, zero hidden dataset bias or privacy issues, reproducible physics-grounded closure checks (<1e-15), and transparent ablations (Stumps 67.2% → MLP 70.6% → Ensemble 73.9%).',
+  },
+  {
+    q: 'Is it safe for a real slaughterhouse today?',
+    a: 'The software & hardware interfaces are pilot-ready, but real food-safety deployment requires field-labeled cut photos, calibrated ultrasound probes, FSSAI/ISO audits, and hardwired Cat.3/SIL-3 safety relays.',
+  },
+  {
+    q: 'What if Wi-Fi drops or lighting shifts in a butcher shop?',
+    a: 'All core models (Acoustic MLP, RL policies, Smart Offline Vision with Gray-World white-balance, and saved IndexedDB ONNX files) run 100% offline inside the browser.',
+  },
+  {
+    q: 'Can software accidentally bypass the E-Stop?',
+    a: 'No. In the hardware architecture, E-Stop and guard limit switches physically break the motor supply via a dual-channel safety relay; the AI only reads status through opto-isolation.',
+  },
+];
+
 export default function App() {
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<AppTab>('digital-twin');
+  const [aiSubTabTarget, setAiSubTabTarget] = useState<AISubTab | undefined>(undefined);
+  const [aiVisionSubjectTarget, setAiVisionSubjectTarget] = useState<'meat' | 'blade' | undefined>(undefined);
+  const [msmeSubTabTarget, setMsmeSubTabTarget] = useState<MsmeSubTab | undefined>(undefined);
+  const [demoModeOpen, setDemoModeOpen] = useState(false);
+  const [qaOpen, setQaOpen] = useState(false);
+  const [demoStepIdx, setDemoStepIdx] = useState(0);
+  const [isOnline, setIsOnline] = useState(() => (typeof navigator === 'undefined' ? true : navigator.onLine));
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -146,12 +236,30 @@ export default function App() {
     return () => clearTimeout(t);
   }, []);
 
-  // Track fullscreen changes
+  // Track fullscreen & online/offline changes for exhibition reliability
   useEffect(() => {
     const handler = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
     document.addEventListener('fullscreenchange', handler);
-    return () => document.removeEventListener('fullscreenchange', handler);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      document.removeEventListener('fullscreenchange', handler);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
   }, []);
+
+  const jumpToDemoStep = (idx: number) => {
+    const clamped = Math.max(0, Math.min(SHOP_DEMO_STEPS.length - 1, idx));
+    const st = SHOP_DEMO_STEPS[clamped];
+    setDemoStepIdx(clamped);
+    setActiveTab(st.tab);
+    if (st.aiSub) setAiSubTabTarget(st.aiSub);
+    if (st.msmeSub) setMsmeSubTabTarget(st.msmeSub);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
   const toggleFullscreen = () => {
     if (!document.fullscreenElement) {
@@ -432,8 +540,8 @@ export default function App() {
             SLAUGHTER BOT
           </button>
 
-          {/* Zone 2: Single-line Desktop Navigation */}
-          <nav className="hidden lg:flex items-center gap-2 xl:gap-3 text-[11px] xl:text-xs font-medium">
+          {/* Zone 2: Single-line Desktop Navigation (xl+ only to keep 1024px tablets spacious) */}
+          <nav className="hidden xl:flex items-center gap-3 text-xs font-medium">
             {NAV_TABS.map((t) => (
               <button
                 key={t.id}
@@ -450,12 +558,31 @@ export default function App() {
             ))}
           </nav>
 
-          {/* Zone 3: Primary Action + Mobile Menu Trigger */}
+          {/* Zone 3: Tablet Shop Demo + E-Stop + Mobile Menu Trigger */}
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
+              onClick={() => {
+                if (!demoModeOpen) {
+                  setDemoModeOpen(true);
+                  jumpToDemoStep(demoStepIdx);
+                } else {
+                  setDemoModeOpen(false);
+                }
+              }}
+              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                demoModeOpen
+                  ? 'bg-cyan-600 text-white'
+                  : 'border border-cyan-500/50 bg-cyan-500/10 text-cyan-800 hover:bg-cyan-500/20 dark:text-cyan-300'
+              }`}
+            >
+              <Play className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">{demoModeOpen ? 'Demo On' : 'Shop Demo'}</span>
+            </button>
+            <button
+              type="button"
               onClick={handleEmergencyStop}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-500 whitespace-nowrap shrink-0"
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-500 whitespace-nowrap shrink-0"
             >
               <OctagonX className="h-3.5 w-3.5" />
               E-Stop
@@ -464,16 +591,105 @@ export default function App() {
               type="button"
               onClick={() => setMobileMenuOpen((v) => !v)}
               aria-label="Toggle navigation menu"
-              className="rounded-lg border border-slate-300 p-1.5 text-slate-700 lg:hidden dark:border-slate-700 dark:text-slate-200"
+              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg border border-slate-300 p-1.5 text-slate-700 xl:hidden dark:border-slate-700 dark:text-slate-200"
             >
               {mobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
             </button>
           </div>
         </div>
 
+        {/* Tablet Touch-Scrollable Single-Line Tab Bar (visible below xl, replaces cramped wrapping) */}
+        <div className="hidden md:flex xl:hidden items-center gap-1.5 overflow-x-auto border-t border-slate-200 px-4 py-2 dark:border-slate-800/90">
+          {NAV_TABS.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setActiveTab(t.id)}
+              className={`min-h-[36px] shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                activeTab === t.id
+                  ? 'bg-cyan-600 text-white'
+                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Collapsible Butcher-Shop Walkthrough Bar (Tablet Presenter Mode) */}
+        {demoModeOpen && (
+          <div className="border-t border-cyan-500/30 bg-cyan-50/95 px-4 py-2.5 sm:px-6 dark:bg-[#091c34]/95">
+            <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2.5">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-cyan-900 dark:text-cyan-300">
+                  <span>{SHOP_DEMO_STEPS[demoStepIdx].title}</span>
+                  <span className="font-mono text-[10px] font-normal text-slate-600 dark:text-slate-400">
+                    ({demoStepIdx + 1}/{SHOP_DEMO_STEPS.length})
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-700 dark:text-slate-300">
+                  {SHOP_DEMO_STEPS[demoStepIdx].cue}
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={demoStepIdx === 0}
+                  onClick={() => jumpToDemoStep(demoStepIdx - 1)}
+                  className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                  Prev
+                </button>
+                <button
+                  type="button"
+                  disabled={demoStepIdx === SHOP_DEMO_STEPS.length - 1}
+                  onClick={() => jumpToDemoStep(demoStepIdx + 1)}
+                  className="inline-flex min-h-[38px] items-center gap-1 rounded-lg bg-cyan-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-cyan-500 disabled:opacity-40"
+                >
+                  Next
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQaOpen((v) => !v)}
+                  className={`inline-flex min-h-[38px] items-center rounded-lg border px-2.5 py-1.5 text-xs font-semibold ${
+                    qaOpen
+                      ? 'border-cyan-500 bg-cyan-500/15 text-cyan-800 dark:text-cyan-300'
+                      : 'border-slate-300 bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200'
+                  }`}
+                >
+                  Q&amp;A Cards
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDemoModeOpen(false)}
+                  aria-label="Close Shop Demo walkthrough"
+                  className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-600 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+            {qaOpen && (
+              <div className="mx-auto mt-2.5 grid max-w-[1440px] gap-2 border-t border-cyan-500/20 pt-2.5 sm:grid-cols-2 lg:grid-cols-4 text-[11px]">
+                {JUDGE_QA_CARDS.map((card) => (
+                  <div
+                    key={card.q}
+                    className="rounded-lg border border-slate-200 bg-white p-2.5 dark:border-slate-800 dark:bg-[#0b1830]"
+                  >
+                    <div className="font-semibold text-slate-900 dark:text-white">{card.q}</div>
+                    <p className="mt-1 text-slate-600 dark:text-slate-300 leading-snug">{card.a}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Mobile Nav Drawer */}
         {mobileMenuOpen && (
-          <div className="flex flex-wrap gap-2 border-t border-slate-200 px-4 py-3 lg:hidden dark:border-slate-800">
+          <div className="flex flex-wrap gap-2 border-t border-slate-200 px-4 py-3 xl:hidden dark:border-slate-800">
             {NAV_TABS.map((t) => (
               <button
                 key={t.id}
@@ -482,7 +698,7 @@ export default function App() {
                   setActiveTab(t.id);
                   setMobileMenuOpen(false);
                 }}
-                className={`rounded-lg px-3 py-1.5 text-xs font-medium whitespace-nowrap ${
+                className={`min-h-[40px] rounded-lg px-3 py-1.5 text-xs font-medium whitespace-nowrap ${
                   activeTab === t.id
                     ? 'bg-cyan-600 text-white'
                     : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200'
@@ -518,9 +734,15 @@ export default function App() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="font-mono text-slate-500 dark:text-slate-400">
-              Batch {sim.batchId} · SIMULATED DATA
+            <span className="inline-flex items-center gap-1 font-mono text-slate-500 dark:text-slate-400">
+              {isOnline ? (
+                <Wifi className="h-3.5 w-3.5 text-emerald-500" />
+              ) : (
+                <WifiOff className="h-3.5 w-3.5 text-amber-500" />
+              )}
+              {isOnline ? 'Online' : 'Offline Mode'} · Batch {sim.batchId}
             </span>
+            <PWAInstallButton compact />
             <button
               type="button"
               onClick={() => setReportOpen(true)}
@@ -551,6 +773,20 @@ export default function App() {
         </div>
 
         {/* Active Section Workspace */}
+        {activeTab === 'presenter' && (
+          <PresenterStudio
+            isOnline={isOnline}
+            onJump={({ tab, aiSub, aiVisionSubject, msmeSub, startHardwareTour }) => {
+              setActiveTab(tab);
+              if (aiSub) setAiSubTabTarget(aiSub);
+              if (aiVisionSubject) setAiVisionSubjectTarget(aiVisionSubject);
+              if (msmeSub) setMsmeSubTabTarget(msmeSub);
+              if (startHardwareTour) setHardwareTourSignal((n) => n + 1);
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+          />
+        )}
+
         {activeTab === 'digital-twin' && (
           <DigitalTwin3D
             sim={sim}
@@ -620,10 +856,16 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'ai-lab' && <AILaboratory />}
+        {activeTab === 'ai-lab' && (
+          <AILaboratory
+            initialSubTab={aiSubTabTarget}
+            initialVisionSubject={aiVisionSubjectTarget}
+          />
+        )}
 
         {activeTab === 'msme-hub' && (
           <MSMESetupHub
+            initialSubTab={msmeSubTabTarget}
             onNavigateTab={(tab) => {
               setActiveTab(tab);
               window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -663,6 +905,7 @@ export default function App() {
         batches={batches}
         maintenanceLog={maintenanceLog}
       />
+      <OfflineIndicator isOnline={isOnline} />
     </div>
   );
 }

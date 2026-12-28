@@ -1,4 +1,4 @@
-// Pure-TypeScript scientific engine aligned 1:1 with Slaughterbot_v4_Colab.ipynb
+// Pure-TypeScript scientific engine aligned with Slaughterbot_v5_Scratch_Colab.ipynb (100% from-scratch, SYNTHETIC_ONLY)
 
 export type TissueClassKey =
   | 'lean_muscle'
@@ -98,17 +98,36 @@ export interface MlpWeights {
   b2: number[];
 }
 
+export interface AcousticStump {
+  feat: number;
+  thr: number;
+  sign: number;
+  weight: number;
+}
+
 export interface AcousticModelJson {
   format: string;
   source: string;
+  origin?: string;
+  pretrained_weights?: boolean;
   architecture: string;
+  samples_total?: number;
+  temperature?: number;
+  accuracy?: number;
+  macro_f1?: number;
+  ece?: number;
+  stump_accuracy?: number;
+  ensemble_accuracy?: number;
   mean: number[];
   std: number[];
   labels: string[];
-  w1: number[][];
+  w1?: number[][];
+  W1?: number[][];
   b1: number[];
-  w2: number[][];
+  w2?: number[][];
+  W2?: number[][];
   b2: number[];
+  stumps?: AcousticStump[][];
 }
 
 export interface RlTeamWeights {
@@ -588,17 +607,54 @@ export function resampleTo16k(input: Float32Array, srcRate: number, targetLen = 
   return out;
 }
 
-// ─── Real Neural Forward Passes (Acoustic MLP & RL Actors) ───────────────────
-export function runAcousticMlp(model: AcousticModelJson, rawFeatures: number[]): { tier: string; probs: number[] } {
+// ─── Real Neural Forward Passes (Acoustic MLP + v5 Stump Ensemble & RL Actors) ───
+export function runAcousticMlp(
+  model: AcousticModelJson,
+  rawFeatures: number[]
+): {
+  tier: string;
+  probs: number[];
+  mlpProbs?: number[];
+  stumpProbs?: number[];
+  usedEnsemble: boolean;
+  temperature: number;
+} {
+  const W1 = model.W1 ?? model.w1 ?? [];
+  const W2 = model.W2 ?? model.w2 ?? [];
+  const temp = typeof model.temperature === 'number' && model.temperature > 0 ? model.temperature : 1;
   const x = rawFeatures.map((v, j) => (v - (model.mean[j] ?? 0)) / Math.max(model.std[j] ?? 1, 1e-6));
-  const h = model.w1.map((row, i) => {
+  const h = W1.map((row, i) => {
     const z = row.reduce((s, w, j) => s + w * (x[j] ?? 0), model.b1[i] ?? 0);
     return z > 0 ? z : 0;
   });
-  const logits = model.w2.map((row, k) => row.reduce((s, w, i) => s + w * h[i], model.b2[k] ?? 0));
-  const probs = softmax(logits);
-  const bestIdx = probs.indexOf(Math.max(...probs));
-  return { tier: model.labels[bestIdx] ?? TIERS[bestIdx], probs };
+  const logits = W2.map((row, k) => row.reduce((s, w, i) => s + w * h[i], model.b2[k] ?? 0));
+  const mlpProbs = softmax(logits.map((v) => v / temp));
+
+  if (Array.isArray(model.stumps) && model.stumps.length === 3) {
+    const stumpRaw = model.stumps.map((list) =>
+      list.reduce((s, st) => s + (x[st.feat] >= st.thr ? st.sign : -st.sign) * st.weight, 0)
+    );
+    const stumpProbs = softmax(stumpRaw);
+    const blend = mlpProbs.map((v, c) => 0.78 * v + 0.22 * (stumpProbs[c] ?? 0));
+    const bestIdx = blend.indexOf(Math.max(...blend));
+    return {
+      tier: model.labels[bestIdx] ?? TIERS[bestIdx],
+      probs: blend,
+      mlpProbs,
+      stumpProbs,
+      usedEnsemble: true,
+      temperature: temp,
+    };
+  }
+
+  const bestIdx = mlpProbs.indexOf(Math.max(...mlpProbs));
+  return {
+    tier: model.labels[bestIdx] ?? TIERS[bestIdx],
+    probs: mlpProbs,
+    mlpProbs,
+    usedEnsemble: false,
+    temperature: temp,
+  };
 }
 
 export function runRlActor(weights: MlpWeights, obs: number[]): { action: number; probs: number[] } {
@@ -769,14 +825,25 @@ function rgbToHsv(r: number, g: number, b: number): [number, number, number] {
   return [h, s, max];
 }
 
+export interface OfflineRegionBox {
+  label: TissueClassKey;
+  title: string;
+  confidence: number;
+  box_2d: [number, number, number, number]; // [ymin, xmin, ymax, xmax] 0..1000
+  note: string;
+}
+
 export interface SpectralAnalysisResult {
   width: number;
   height: number;
   brightness: number;
   sharpness: number;
-  maskClasses: Uint8Array; // index into ALL_SPECTRAL_CLASSES
+  maskClasses: Uint8Array; // index into SPECTRAL_CLASS_ORDER
   pcts: Record<TissueClassKey, number>;
   overlayCanvas: HTMLCanvasElement;
+  qualityNote: string;
+  estimatedTier: string;
+  offlineRegions: OfflineRegionBox[];
 }
 
 export const SPECTRAL_CLASS_ORDER: TissueClassKey[] = [
@@ -790,7 +857,12 @@ export const SPECTRAL_CLASS_ORDER: TissueClassKey[] = [
   'uncertain_glare',
 ];
 
-export function analyzeImageSpectral(img: HTMLImageElement, targetSize = 192): SpectralAnalysisResult {
+export function analyzeImageSpectral(
+  img: HTMLImageElement,
+  targetSize = 192,
+  options?: { autoWhiteBalance?: boolean }
+): SpectralAnalysisResult {
+  const autoWB = options?.autoWhiteBalance ?? true;
   const canvas = document.createElement('canvas');
   const ratio = img.naturalHeight / Math.max(1, img.naturalWidth);
   const w = targetSize;
@@ -799,18 +871,50 @@ export function analyzeImageSpectral(img: HTMLImageElement, targetSize = 192): S
   canvas.height = h;
   const ctx = canvas.getContext('2d')!;
   ctx.drawImage(img, 0, 0, w, h);
-  const data = ctx.getImageData(0, 0, w, h).data;
+  const raw = ctx.getImageData(0, 0, w, h).data;
 
+  // Optional mild Gray-World white-balance compensation for shop LED / warm bulbs
+  let gainR = 1, gainG = 1, gainB = 1;
+  if (autoWB) {
+    let sr = 0, sg = 0, sb = 0, n = 0;
+    for (let i = 0; i < w * h; i++) {
+      const r = raw[i * 4], g = raw[i * 4 + 1], b = raw[i * 4 + 2];
+      const lum = (r + g + b) / 3;
+      if (lum > 24 && lum < 238) {
+        sr += r; sg += g; sb += b; n++;
+      }
+    }
+    if (n > 50) {
+      const mr = sr / n, mg = sg / n, mb = sb / n;
+      const avg = (mr + mg + mb) / 3;
+      // Blend 45% toward neutral so genuine red meat hue is preserved while killing bulb cast
+      gainR = 0.55 + 0.45 * Math.min(1.35, Math.max(0.75, avg / Math.max(1, mr)));
+      gainG = 0.55 + 0.45 * Math.min(1.35, Math.max(0.75, avg / Math.max(1, mg)));
+      gainB = 0.55 + 0.45 * Math.min(1.35, Math.max(0.75, avg / Math.max(1, mb)));
+    }
+  }
+
+  const adjR = new Uint8ClampedArray(w * h);
+  const adjG = new Uint8ClampedArray(w * h);
+  const adjB = new Uint8ClampedArray(w * h);
   const gray = new Float32Array(w * h);
   let brightSum = 0;
+
   for (let i = 0; i < w * h; i++) {
-    const g = (data[i * 4] + data[i * 4 + 1] + data[i * 4 + 2]) / 3;
-    gray[i] = g;
-    brightSum += g;
+    const r = Math.min(255, Math.max(0, Math.round(raw[i * 4] * gainR)));
+    const g = Math.min(255, Math.max(0, Math.round(raw[i * 4 + 1] * gainG)));
+    const b = Math.min(255, Math.max(0, Math.round(raw[i * 4 + 2] * gainB)));
+    adjR[i] = r;
+    adjG[i] = g;
+    adjB[i] = b;
+    const gr = 0.299 * r + 0.587 * g + 0.114 * b;
+    gray[i] = gr;
+    brightSum += gr;
   }
   const brightness = brightSum / (w * h);
 
-  // Laplacian variance (exact match to notebook quality())
+  // Laplacian variance (sharpness metric) + Sobel edge energy (texture cue)
+  const grad = new Float32Array(w * h);
   let lapSum = 0, lapSq = 0, lapN = 0;
   for (let y = 1; y < h - 1; y++) {
     for (let x = 1; x < w - 1; x++) {
@@ -819,45 +923,73 @@ export function analyzeImageSpectral(img: HTMLImageElement, targetSize = 192): S
       lapSum += l;
       lapSq += l * l;
       lapN++;
+      const gx = -gray[i - w - 1] + gray[i - w + 1] - 2 * gray[i - 1] + 2 * gray[i + 1] - gray[i + w - 1] + gray[i + w + 1];
+      const gy = -gray[i - w - 1] - 2 * gray[i - w] - gray[i - w + 1] + gray[i + w - 1] + 2 * gray[i + w] + gray[i + w + 1];
+      grad[i] = Math.hypot(gx, gy) / 4;
     }
   }
   const lapMean = lapSum / Math.max(1, lapN);
   const sharpness = lapSq / Math.max(1, lapN) - lapMean * lapMean;
 
+  // Pass 1: Color + texture pre-classification (marks fat candidates as 9 temporarily)
   const maskClasses = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      const r = adjR[i], g = adjG[i], b = adjB[i];
+      const [hue, sat, val] = rgbToHsv(r, g, b);
+      const tex = grad[i];
+      let cls = 0; // lean_muscle
+
+      if (val < 0.13 || (val > 0.96 && sat < 0.06)) {
+        cls = 7; // uncertain_glare / clipped shadow
+      } else if (val > 0.85 && sat < 0.11 && b >= r - 12 && tex < 26) {
+        cls = 6; // bone (bright matte ivory)
+      } else if (val > 0.60 && sat < 0.24 && b > r + 4 && tex < 24) {
+        cls = 4; // cartilage (smooth cool bluish translucent)
+      } else if (val > 0.62 && sat < 0.19 && Math.abs(r - b) < 22 && tex >= 14) {
+        cls = 5; // fascia_connective (high-gradient silver/pearly ribbon)
+      } else if ((hue >= 16 && hue <= 64 && val > 0.54 && sat >= 0.09) || (val > 0.70 && sat < 0.36 && r > b + 14)) {
+        cls = 9; // fat candidate (refined spatially in Pass 2)
+      } else if ((hue <= 28 || hue >= 322) && sat >= 0.17) {
+        cls = 0; // lean_muscle
+      } else if (sat < 0.20 && val > 0.44 && val <= 0.65) {
+        cls = 5; // pale connective / fascia
+      } else {
+        cls = 7; // uncertain / background
+      }
+      maskClasses[i] = cls;
+    }
+  }
+
+  // Pass 2: Spatial neighborhood refinement for Rim vs Marbling vs Seam fat
+  const refined = new Uint8Array(maskClasses);
   const counts = new Int32Array(SPECTRAL_CLASS_ORDER.length);
   const out = ctx.createImageData(w, h);
 
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const i = y * w + x;
-      const r = data[i * 4], g = data[i * 4 + 1], b = data[i * 4 + 2];
-      const [hue, sat, val] = rgbToHsv(r, g, b);
-      const edgeDist = Math.min(x / w, (w - 1 - x) / w, y / h, (h - 1 - y) / h);
-      let cls = 0; // lean_muscle
-
-      // Heuristic optical taxonomy for raw cut illustration / offline fallback
-      if (val < 0.14 || (val > 0.96 && sat < 0.06)) {
-        cls = 7; // uncertain_glare / clipped shadow
-      } else if (val > 0.86 && sat < 0.11 && b >= r - 10) {
-        cls = 6; // bone (bright ivory)
-      } else if (val > 0.62 && sat < 0.22 && b > r + 4) {
-        cls = 4; // cartilage (cool bluish translucent)
-      } else if (val > 0.66 && sat < 0.18 && Math.abs(r - b) < 22) {
-        cls = 5; // fascia_connective (silver-pink pearlescent)
-      } else if ((hue >= 18 && hue <= 62 && val > 0.56 && sat >= 0.10) || (val > 0.72 && sat < 0.34 && r > b + 16)) {
-        if (edgeDist < 0.16) cls = 2; // subcutaneous_fat rim
-        else if (val > 0.78 && sat < 0.24) cls = 1; // marbling_fat flecks
-        else cls = 3; // intermuscular_fat seam
-      } else if ((hue <= 28 || hue >= 325) && sat >= 0.18) {
-        cls = 0; // lean_muscle
-      } else if (sat < 0.22 && val > 0.45 && val <= 0.66) {
-        cls = 5; // fascia / pale connective
-      } else {
-        cls = 7; // uncertain
+      let cls = maskClasses[i];
+      if (cls === 9) {
+        const edgeDist = Math.min(x / w, (w - 1 - x) / w, y / h, (h - 1 - y) / h);
+        let leanNbr = 0, totalNbr = 0;
+        for (let dy = -3; dy <= 3; dy += 2) {
+          const ny = y + dy;
+          if (ny < 0 || ny >= h) continue;
+          for (let dx = -3; dx <= 3; dx += 2) {
+            const nx = x + dx;
+            if (nx < 0 || nx >= w) continue;
+            totalNbr++;
+            if (maskClasses[ny * w + nx] === 0) leanNbr++;
+          }
+        }
+        const leanRatio = leanNbr / Math.max(1, totalNbr);
+        if (edgeDist < 0.15) cls = 2; // subcutaneous_fat rim
+        else if (leanRatio >= 0.38) cls = 1; // marbling_fat flecks inside lean
+        else cls = 3; // intermuscular_fat seam between muscle bundles
       }
-
-      maskClasses[i] = cls;
+      refined[i] = cls;
       counts[cls]++;
       const meta = TISSUE_META[SPECTRAL_CLASS_ORDER[cls]];
       out.data[i * 4] = meta.rgb[0];
@@ -877,7 +1009,84 @@ export function analyzeImageSpectral(img: HTMLImageElement, targetSize = 192): S
     pcts[k] = Number(((counts[idx] / (w * h)) * 100).toFixed(2));
   });
 
-  return { width: w, height: h, brightness, sharpness, maskClasses, pcts, overlayCanvas };
+  // Build up to 10 coarse grid-clustered bounding boxes for offline region highlighting
+  const gCols = 5, gRows = 4;
+  const offlineRegions: OfflineRegionBox[] = [];
+  for (let gr = 0; gr < gRows; gr++) {
+    for (let gc = 0; gc < gCols; gc++) {
+      const y0 = Math.floor((gr * h) / gRows);
+      const y1 = Math.floor(((gr + 1) * h) / gRows);
+      const x0 = Math.floor((gc * w) / gCols);
+      const x1 = Math.floor(((gc + 1) * w) / gCols);
+      const cellCnt = new Int32Array(SPECTRAL_CLASS_ORDER.length);
+      let cellTotal = 0;
+      for (let y = y0; y < y1; y++) {
+        for (let x = x0; x < x1; x++) {
+          cellCnt[refined[y * w + x]]++;
+          cellTotal++;
+        }
+      }
+      // Prefer non-uncertain dominant tissue with strong coverage
+      let bestCls = 0;
+      let bestShare = 0;
+      for (let c = 0; c < 7; c++) {
+        const share = cellCnt[c] / Math.max(1, cellTotal);
+        if (share > bestShare) {
+          bestShare = share;
+          bestCls = c;
+        }
+      }
+      if (bestShare >= 0.34) {
+        const key = SPECTRAL_CLASS_ORDER[bestCls];
+        offlineRegions.push({
+          label: key,
+          title: `${TISSUE_META[key].short} zone`,
+          confidence: Number(Math.min(0.92, 0.45 + bestShare * 0.5).toFixed(2)),
+          box_2d: [
+            Math.round((y0 / h) * 1000),
+            Math.round((x0 / w) * 1000),
+            Math.round((y1 / h) * 1000),
+            Math.round((x1 / w) * 1000),
+          ],
+          note: `Offline color + texture cluster (${Math.round(bestShare * 100)}% area)`,
+        });
+      }
+    }
+  }
+  offlineRegions.sort((a, b) => b.confidence - a.confidence);
+  const topRegions = offlineRegions.slice(0, 10);
+
+  const fatTotal = pcts.marbling_fat + pcts.subcutaneous_fat + pcts.intermuscular_fat;
+  const toughTotal = pcts.cartilage + pcts.fascia_connective;
+  const estimatedTier =
+    pcts.uncertain_glare > 45
+      ? 'Uncertain'
+      : pcts.marbling_fat >= 4 && toughTotal < 18
+        ? 'Tier_A_Tender'
+        : toughTotal >= 20 || fatTotal > 38
+          ? 'Tier_C_Tough_HighDrip'
+          : 'Tier_B_Standard';
+
+  const qualityBits: string[] = [];
+  if (brightness < 65) qualityBits.push('Low lighting — add diffused LED');
+  else if (brightness > 215) qualityBits.push('Overexposed — dim top light');
+  else qualityBits.push('Good brightness');
+  if (sharpness < 120) qualityBits.push('Soft focus / motion blur');
+  else qualityBits.push('Sharp edge detail');
+  if (pcts.uncertain_glare > 22) qualityBits.push('High glare/background ratio');
+
+  return {
+    width: w,
+    height: h,
+    brightness,
+    sharpness,
+    maskClasses: refined,
+    pcts,
+    overlayCanvas,
+    qualityNote: qualityBits.join(' · '),
+    estimatedTier,
+    offlineRegions: topRegions,
+  };
 }
 
 // ─── Optional Browser ONNX Runtime Runner (for Colab-exported vision_unet_v4.onnx) ───
@@ -963,3 +1172,395 @@ export async function runOnnxUnetV4(
 
   return { overlayCanvas, pcts, inputSize: resolvedSize };
 }
+
+// ─── Offline Blade Edge Inspection CV Analyzer + Synthetic Blade Demo Generator ───
+export type BladeDefectKind = 'rust_oxide' | 'edge_nick' | 'glare_uncertain';
+
+export interface BladeDefectBox {
+  kind: BladeDefectKind;
+  title: string;
+  confidence: number;
+  box_2d: [number, number, number, number]; // [ymin, xmin, ymax, xmax] 0..1000
+  note: string;
+}
+
+export interface BladeInspectionResult {
+  width: number;
+  height: number;
+  healthScore: number; // 0..100
+  decision: 'PASS' | 'REVIEW' | 'HALT_INSPECT';
+  rustPct: number;
+  nickCount: number;
+  glarePct: number;
+  sharpness: number;
+  brightness: number;
+  edgeUniformityPct: number;
+  summary: string;
+  qualityNote: string;
+  overlayCanvas: HTMLCanvasElement;
+  regions: BladeDefectBox[];
+}
+
+export function generateSyntheticBladeDataUrl(
+  scenario: 'healthy' | 'minor_chip' | 'major_chip' | 'rust' | 'glare'
+): string {
+  const w = 384;
+  const h = 216;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d')!;
+
+  // Dark brushed inspection backing
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(0, 0, w, h);
+  ctx.strokeStyle = 'rgba(56,189,248,0.1)';
+  ctx.lineWidth = 1;
+  for (let x = 0; x < w; x += 24) {
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke();
+  }
+  for (let y = 0; y < h; y += 24) {
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+  }
+
+  // Mounting clamp bar
+  ctx.fillStyle = '#334155';
+  ctx.fillRect(26, 36, w - 52, 32);
+  ctx.fillStyle = '#0f172a';
+  [72, 152, 232, 312].forEach((cx) => {
+    ctx.beginPath(); ctx.arc(cx, 52, 6, 0, Math.PI * 2); ctx.fill();
+  });
+
+  // Stainless steel blade body
+  const grad = ctx.createLinearGradient(0, 68, 0, 156);
+  grad.addColorStop(0, '#94a3b8');
+  grad.addColorStop(0.5, '#e2e8f0');
+  grad.addColorStop(0.85, '#cbd5e1');
+  grad.addColorStop(1, '#64748b');
+
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.moveTo(30, 68);
+  ctx.lineTo(w - 30, 68);
+  ctx.lineTo(w - 30, 152);
+  if (scenario === 'major_chip') {
+    ctx.lineTo(246, 152);
+    ctx.lineTo(232, 114);
+    ctx.lineTo(206, 118);
+    ctx.lineTo(192, 152);
+    ctx.lineTo(118, 152);
+    ctx.lineTo(110, 132);
+    ctx.lineTo(100, 152);
+  } else if (scenario === 'minor_chip') {
+    ctx.lineTo(212, 152);
+    ctx.lineTo(202, 134);
+    ctx.lineTo(190, 152);
+  }
+  ctx.lineTo(30, 152);
+  ctx.closePath();
+  ctx.fill();
+
+  // Subtle horizontal brushed-steel grain
+  ctx.strokeStyle = 'rgba(255,255,255,0.16)';
+  for (let y = 74; y < 148; y += 5) {
+    ctx.beginPath(); ctx.moveTo(32, y); ctx.lineTo(w - 32, y); ctx.stroke();
+  }
+
+  // Rust / oxidation patches
+  if (scenario === 'rust') {
+    ctx.fillStyle = 'rgba(154, 52, 18, 0.88)';
+    ctx.beginPath(); ctx.ellipse(168, 112, 42, 22, -0.1, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = 'rgba(180, 83, 9, 0.78)';
+    ctx.beginPath(); ctx.ellipse(246, 128, 22, 14, 0.2, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = 'rgba(124, 45, 18, 0.85)';
+    ctx.beginPath(); ctx.ellipse(122, 130, 14, 10, 0, 0, Math.PI * 2); ctx.fill();
+  }
+
+  // Specular moisture / glare band
+  if (scenario === 'glare') {
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
+    ctx.beginPath();
+    ctx.moveTo(100, 62);
+    ctx.lineTo(240, 62);
+    ctx.lineTo(286, 162);
+    ctx.lineTo(146, 162);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  return c.toDataURL('image/png');
+}
+
+export function analyzeBladeInspection(img: HTMLImageElement, targetSize = 240): BladeInspectionResult {
+  const ratio = img.naturalHeight / Math.max(1, img.naturalWidth);
+  const w = targetSize;
+  const h = Math.max(110, Math.min(260, Math.round(targetSize * ratio)));
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d')!;
+  ctx.drawImage(img, 0, 0, w, h);
+  const rgba = ctx.getImageData(0, 0, w, h).data;
+
+  const gray = new Float32Array(w * h);
+  const oxideMask = new Uint8Array(w * h);
+  const glareMask = new Uint8Array(w * h);
+  const brightMetal = new Uint8Array(w * h);
+  let brightSum = 0, metalCount = 0, oxideCount = 0, glareCount = 0;
+
+  for (let i = 0; i < w * h; i++) {
+    const r = rgba[i * 4];
+    const g = rgba[i * 4 + 1];
+    const b = rgba[i * 4 + 2];
+    const gr = 0.299 * r + 0.587 * g + 0.114 * b;
+    gray[i] = gr;
+    brightSum += gr;
+    const [hue, sat, val] = rgbToHsv(r, g, b);
+
+    // Specular glare (blown-out white reflection)
+    if (val > 0.93 && sat < 0.08) {
+      glareMask[i] = 1;
+      glareCount++;
+    }
+    // Reddish-brown iron oxide / rust hue range
+    if (hue >= 6 && hue <= 38 && sat >= 0.34 && val >= 0.16 && val <= 0.85 && r > g + 16 && g >= b - 8) {
+      oxideMask[i] = 1;
+      oxideCount++;
+    }
+    // Probable steel / blade surface (mid-to-bright low-saturation pixel)
+    if (val >= 0.42 && sat < 0.22) {
+      brightMetal[i] = 1;
+      metalCount++;
+    }
+  }
+
+  const brightness = brightSum / (w * h);
+  let lapSum = 0, lapSq = 0, lapN = 0;
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x;
+      const l = -4 * gray[i] + gray[i - 1] + gray[i + 1] + gray[i - w] + gray[i + w];
+      lapSum += l; lapSq += l * l; lapN++;
+    }
+  }
+  const lapMean = lapSum / Math.max(1, lapN);
+  const sharpness = lapSq / Math.max(1, lapN) - lapMean * lapMean;
+
+  // Track bottom edge profile of the contiguous metal region to detect edge nicks/chips
+  const bottomEdge = new Int32Array(w).fill(-1);
+  for (let x = 0; x < w; x++) {
+    for (let y = h - 2; y >= 1; y--) {
+      if (brightMetal[y * w + x] || oxideMask[y * w + x]) {
+        bottomEdge[x] = y;
+        break;
+      }
+    }
+  }
+  const validYs: number[] = [];
+  for (let x = Math.floor(w * 0.12); x < Math.floor(w * 0.88); x++) {
+    if (bottomEdge[x] > 0) validYs.push(bottomEdge[x]);
+  }
+  validYs.sort((a, b) => a - b);
+  const medianY = validYs.length > 10 ? validYs[Math.floor(validYs.length * 0.7)] : -1;
+
+  const nickMask = new Uint8Array(w * h);
+  const nickSegments: { x0: number; x1: number; maxDrop: number }[] = [];
+  if (medianY > 20) {
+    let inSeg = false, sx = 0, maxDrop = 0;
+    for (let x = Math.floor(w * 0.1); x < Math.floor(w * 0.9); x++) {
+      const y = bottomEdge[x];
+      const drop = y > 0 ? medianY - y : 0;
+      if (drop >= 5) {
+        if (!inSeg) { inSeg = true; sx = x; maxDrop = drop; }
+        else maxDrop = Math.max(maxDrop, drop);
+        for (let yy = Math.max(0, y); yy <= Math.min(h - 1, medianY + 2); yy++) {
+          nickMask[yy * w + x] = 1;
+        }
+      } else if (inSeg) {
+        if (x - sx >= 3) nickSegments.push({ x0: sx, x1: x - 1, maxDrop });
+        inSeg = false;
+      }
+    }
+    if (inSeg && Math.floor(w * 0.9) - sx >= 3) {
+      nickSegments.push({ x0: sx, x1: Math.floor(w * 0.9) - 1, maxDrop });
+    }
+  }
+
+  // Paint overlay canvas
+  const overlayCanvas = document.createElement('canvas');
+  overlayCanvas.width = w;
+  overlayCanvas.height = h;
+  const octx = overlayCanvas.getContext('2d')!;
+  const out = octx.createImageData(w, h);
+  for (let i = 0; i < w * h; i++) {
+    if (nickMask[i]) {
+      out.data[i * 4] = 239; out.data[i * 4 + 1] = 68; out.data[i * 4 + 2] = 68; out.data[i * 4 + 3] = 215;
+    } else if (oxideMask[i]) {
+      out.data[i * 4] = 245; out.data[i * 4 + 1] = 158; out.data[i * 4 + 2] = 11; out.data[i * 4 + 3] = 200;
+    } else if (glareMask[i]) {
+      out.data[i * 4] = 56; out.data[i * 4 + 1] = 189; out.data[i * 4 + 2] = 248; out.data[i * 4 + 3] = 135;
+    }
+  }
+  octx.putImageData(out, 0, 0);
+
+  // Build clickable defect boxes
+  const regions: BladeDefectBox[] = [];
+  for (const seg of nickSegments) {
+    const ymin = Math.max(0, Math.round(((medianY - seg.maxDrop - 6) / h) * 1000));
+    const ymax = Math.min(1000, Math.round(((medianY + 6) / h) * 1000));
+    regions.push({
+      kind: 'edge_nick',
+      title: seg.maxDrop >= 18 ? 'Major Edge Chip / Fracture' : 'Minor Edge Nick',
+      confidence: Number(Math.min(0.95, 0.58 + seg.maxDrop * 0.015).toFixed(2)),
+      box_2d: [ymin, Math.round((seg.x0 / w) * 1000), ymax, Math.round((seg.x1 / w) * 1000)],
+      note: `Edge profile deviates ~${seg.maxDrop} px from baseline (${seg.x1 - seg.x0} px span).`,
+    });
+  }
+
+  // Cluster oxide/rust on 5×4 grid
+  const gCols = 5, gRows = 4;
+  for (let gr = 0; gr < gRows; gr++) {
+    for (let gc = 0; gc < gCols; gc++) {
+      const y0 = Math.floor((gr * h) / gRows), y1 = Math.floor(((gr + 1) * h) / gRows);
+      const x0 = Math.floor((gc * w) / gCols), x1 = Math.floor(((gc + 1) * w) / gCols);
+      let ox = 0, gl = 0, tot = 0;
+      for (let y = y0; y < y1; y++) {
+        for (let x = x0; x < x1; x++) {
+          tot++;
+          if (oxideMask[y * w + x]) ox++;
+          if (glareMask[y * w + x]) gl++;
+        }
+      }
+      const oxShare = ox / Math.max(1, tot);
+      const glShare = gl / Math.max(1, tot);
+      if (oxShare >= 0.08) {
+        regions.push({
+          kind: 'rust_oxide',
+          title: 'Oxide / Rust Hue Cluster',
+          confidence: Number(Math.min(0.94, 0.5 + oxShare * 1.4).toFixed(2)),
+          box_2d: [Math.round((y0 / h) * 1000), Math.round((x0 / w) * 1000), Math.round((y1 / h) * 1000), Math.round((x1 / w) * 1000)],
+          note: `${(oxShare * 100).toFixed(0)}% reddish-brown oxide pixels in cell.`,
+        });
+      } else if (glShare >= 0.35) {
+        regions.push({
+          kind: 'glare_uncertain',
+          title: 'Glare / Occluded Reflection',
+          confidence: Number(Math.min(0.92, 0.48 + glShare * 0.6).toFixed(2)),
+          box_2d: [Math.round((y0 / h) * 1000), Math.round((x0 / w) * 1000), Math.round((y1 / h) * 1000), Math.round((x1 / w) * 1000)],
+          note: `${(glShare * 100).toFixed(0)}% blown-out highlight — re-angle diffused LED.`,
+        });
+      }
+    }
+  }
+
+  const refDenom = Math.max(1, metalCount + oxideCount);
+  const rustPct = Number(((oxideCount / refDenom) * 100).toFixed(2));
+  const glarePct = Number(((glareCount / (w * h)) * 100).toFixed(2));
+  const maxDropPx = nickSegments.reduce((m, s) => Math.max(m, s.maxDrop), 0);
+  const edgeUniformityPct = Number(Math.max(0, Math.min(100, 100 - maxDropPx * 2.1)).toFixed(1));
+
+  let healthScore = 98;
+  healthScore -= Math.min(48, maxDropPx * 2.2);
+  healthScore -= Math.min(45, rustPct * 2.4);
+  healthScore -= glarePct > 10 ? Math.min(28, (glarePct - 10) * 1.1) : 0;
+  healthScore = Math.max(0, Math.min(100, Math.round(healthScore)));
+
+  const decision: BladeInspectionResult['decision'] =
+    maxDropPx >= 14 || rustPct >= 4.0
+      ? 'HALT_INSPECT'
+      : nickSegments.length > 0 || rustPct >= 1.2 || glarePct >= 12
+        ? 'REVIEW'
+        : 'PASS';
+
+  const summary =
+    decision === 'HALT_INSPECT'
+      ? `Potential ${maxDropPx >= 14 ? 'major edge chip/fracture' : 'surface corrosion/oxide'} detected. Halt virtual line and hold batch for manual steel inspection.`
+      : decision === 'REVIEW'
+        ? `Elevated uncertainty or minor anomaly (${nickSegments.length} edge deviation(s), ${rustPct}% oxide cue, ${glarePct}% glare). Human sign-off recommended.`
+        : 'Blade edge profile looks continuous with minimal oxide hue shift and low glare uncertainty (visual check only — not certified for micro-cracks).';
+
+  const qualityBits: string[] = [];
+  if (brightness < 45) qualityBits.push('Too dark — add diffused LED');
+  else if (brightness > 215) qualityBits.push('Overexposed');
+  else qualityBits.push('Good exposure');
+  if (sharpness < 90) qualityBits.push('Soft focus');
+  else qualityBits.push('Sharp steel edge');
+  if (glarePct >= 12) qualityBits.push(`High glare (${glarePct.toFixed(1)}%)`);
+
+  return {
+    width: w,
+    height: h,
+    healthScore,
+    decision,
+    rustPct,
+    nickCount: nickSegments.length,
+    glarePct,
+    sharpness,
+    brightness,
+    edgeUniformityPct,
+    summary,
+    qualityNote: qualityBits.join(' · '),
+    overlayCanvas,
+    regions: regions.slice(0, 12),
+  };
+}
+
+// ─── Optional Browser ONNX Runner for SiameseBladeDiff (blade_diff_v5.onnx) ───
+export async function runOnnxBladeDiff(
+  modelBuffer: ArrayBuffer,
+  img: HTMLImageElement,
+  size = 96
+): Promise<{ anomalyProb: number; status: 'HEALTHY' | 'DEFECT_FLAGGED'; inputSize: number; rawOutputs: number[] }> {
+  const ort = await import('onnxruntime-web');
+  const session = await ort.InferenceSession.create(modelBuffer, { executionProviders: ['wasm'] });
+  const inputNames = session.inputNames;
+  const outputName = session.outputNames[0];
+
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+  ctx.drawImage(img, 0, 0, size, size);
+  const rgba = ctx.getImageData(0, 0, size, size).data;
+
+  const chw = new Float32Array(3 * size * size);
+  const plane = size * size;
+  for (let i = 0; i < plane; i++) {
+    chw[i] = rgba[i * 4] / 255;
+    chw[plane + i] = rgba[i * 4 + 1] / 255;
+    chw[2 * plane + i] = rgba[i * 4 + 2] / 255;
+  }
+
+  // Build clean neutral steel baseline tensor for single-photo comparison if Siamese takes 2 inputs
+  const ref = new Float32Array(3 * size * size);
+  for (let i = 0; i < plane; i++) {
+    ref[i] = 0.72;
+    ref[plane + i] = 0.74;
+    ref[2 * plane + i] = 0.77;
+  }
+
+  const feeds: Record<string, import('onnxruntime-web').Tensor> = {};
+  if (inputNames.length >= 2) {
+    feeds[inputNames[0]] = new ort.Tensor('float32', ref, [1, 3, size, size]);
+    feeds[inputNames[1]] = new ort.Tensor('float32', chw, [1, 3, size, size]);
+  } else {
+    feeds[inputNames[0]] = new ort.Tensor('float32', chw, [1, 3, size, size]);
+  }
+
+  const results = await session.run(feeds);
+  const raw = Array.from(results[outputName].data as Float32Array);
+  let anomalyProb = 0.5;
+  if (raw.length === 1) {
+    anomalyProb = 1 / (1 + Math.exp(-raw[0]));
+  } else if (raw.length >= 2) {
+    const p = softmax(raw);
+    anomalyProb = 1 - p[0]; // index 0 = healthy baseline
+  }
+  return {
+    anomalyProb,
+    status: anomalyProb >= 0.5 ? 'DEFECT_FLAGGED' : 'HEALTHY',
+    inputSize: size,
+    rawOutputs: raw.slice(0, 6),
+  };
+}
+

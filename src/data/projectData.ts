@@ -94,7 +94,7 @@ export const PROBLEM_SOLUTION_PAIRS: ProblemSolutionPair[] = [
   {
     id: 13,
     problem: 'Difficulty in maintaining consistent quality.',
-    solution: 'Unified multi-sensor dashboard combining MobileNetV3 and U-Net simulated outputs.',
+    solution: 'Unified offline dashboard combining ConvNeXtMini, ScratchUNetSE_v5, Blade Edge CV, Acoustic v5 & RL outputs.',
     pillar: 'Digital Twin Technology',
     benefit: 'Gives supervisors clear, comparable visual indicators across runs.',
   },
@@ -150,8 +150,8 @@ export const ADVANTAGES = [
 export const INNOVATIONS = [
   { title: 'Integration of mechanical automation and artificial intelligence', contrast: 'Conventional conveyors move material passively without inspection intelligence.' },
   { title: 'Combination of RGB, ultrasound and acoustic information', contrast: 'Standard vision setups inspect only surface color and miss subsurface or vibration cues.' },
-  { title: 'MobileNetV3-based lightweight classification', contrast: 'Explores compact CNN inference rather than heavy cloud-only server stacks.' },
-  { title: 'U-Net-based pixel-level segmentation', contrast: 'Moves beyond single-label sorting toward mapped multi-tissue visual regions.' },
+  { title: 'From-scratch ConvNeXtMini & ScratchUNetSE_v5', contrast: 'Compact offline-capable architectures (plus Smart Spectral CV) rather than heavy cloud-only server stacks.' },
+  { title: 'Pixel-level tissue & blade-edge segmentation', contrast: 'Moves beyond single-label sorting toward mapped multi-tissue and blade nick/rust/glare regions.' },
   { title: 'Blade image inspection after every cut', contrast: 'Replaces occasional end-of-shift visual checks with per-cycle inspection logic.' },
   { title: 'Comparison with historical blade images', contrast: 'Tracks gradual wear trends against original reference and prior frames.' },
   { title: 'Combined visual and sensor-based corrosion monitoring', contrast: 'Adds cross-checking between color-shift cues and surface readings.' },
@@ -517,7 +517,7 @@ export const SDG_GOALS = [
 ];
 
 export const LIMITATIONS = [
-  { title: 'Requirement for labelled training datasets', desc: 'Genuine MobileNetV3 and U-Net performance depends on large, carefully annotated real-world datasets gathered under hygienic, ethical protocols.' },
+  { title: 'Requirement for labelled real-world datasets', desc: 'Synthetic v5 models prove the pipeline offline, while genuine commercial ConvNeXtMini, ScratchUNetSE_v5 & SiameseBladeDiff accuracy depends on ethically gathered real-world shop datasets.' },
   { title: 'Difficulty in identifying internal tissues using RGB alone', desc: 'Standard optical cameras capture only surface reflectance and cannot reliably map concealed bone, cartilage, or deep fat layers.' },
   { title: 'Ultrasound contact and calibration requirements', desc: 'Real ultrasonic imaging typically requires acoustic coupling media or specialized non-contact transducers calibrated to temperature and moisture.' },
   { title: 'Acoustic interference', desc: 'Background workshop or plant noise can mask faint mechanical anomalies unless filtered with properly placed directional sensors.' },

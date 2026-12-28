@@ -46,7 +46,7 @@ const HIST_VARS: { key: keyof SyntheticDatasetRow; label: string }[] = [
 export const LiveDatasetLab: React.FC<LiveDatasetLabProps> = ({ onSendRowToLabs }) => {
   const [mode, setMode] = useState<GenMode>('A');
   const [species, setSpecies] = useState<'mixed' | 'sheep' | 'goat'>('mixed');
-  const [count, setCount] = useState(240);
+  const [count, setCount] = useState(1200);
   const [seed, setSeed] = useState(73);
   const [noise, setNoise] = useState(1.0);
   const [missingness, setMissingness] = useState(0.0);
@@ -111,7 +111,7 @@ export const LiveDatasetLab: React.FC<LiveDatasetLabProps> = ({ onSendRowToLabs 
       content = JSON.stringify(
         {
           source: 'SYNTHETIC_ONLY',
-          generator: 'Slaughterbot v4 Browser',
+          generator: 'Slaughter Bot v5 Browser',
           settings: { mode, species, count, seed, noise, missingness, correlation },
           checks: { closureError, tpaError },
           rows,
@@ -127,7 +127,7 @@ export const LiveDatasetLab: React.FC<LiveDatasetLabProps> = ({ onSendRowToLabs 
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `Slaughterbot_v4_Mode${mode}_Seed${seed}.${ext}`;
+    a.download = `Slaughterbot_v5_Mode${mode}_Seed${seed}.${ext}`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 5000);
   };

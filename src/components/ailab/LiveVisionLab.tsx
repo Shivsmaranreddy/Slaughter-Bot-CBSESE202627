@@ -11,15 +11,25 @@ import {
   Layers,
   Film,
   ArrowRight,
+  Camera,
+  Video,
+  X,
+  ShieldAlert,
+  Wrench,
 } from 'lucide-react';
 import {
   TISSUE_META,
   SPECTRAL_CLASS_ORDER,
   NOTEBOOK_TISSUE_ORDER,
   analyzeImageSpectral,
+  analyzeBladeInspection,
+  generateSyntheticBladeDataUrl,
   runOnnxUnetV4,
+  runOnnxBladeDiff,
   formatTier,
+  type BladeInspectionResult,
   type FeaturedSpecimenRow,
+  type OfflineRegionBox,
   type TissueClassKey,
 } from '../../lib/slaughterbotEngine';
 
@@ -47,9 +57,15 @@ interface LiveVisionLabProps {
   onSelectSpecimen: (idx: number) => void;
   onnxBuffer: ArrayBuffer | null;
   onnxFileName: string | null;
+  bladeOnnxBuffer?: ArrayBuffer | null;
+  bladeOnnxFileName?: string | null;
+  initialSubject?: VisionSubject;
+  onSubjectChange?: (subject: VisionSubject) => void;
 }
 
 type VisionMode = 'ai-real' | 'spectral' | 'onnx';
+type VisionSubject = 'meat' | 'blade';
+type BladeDemoKey = 'healthy' | 'minor_chip' | 'major_chip' | 'rust' | 'glare';
 
 export const LiveVisionLab: React.FC<LiveVisionLabProps> = ({
   specimens,
@@ -57,7 +73,24 @@ export const LiveVisionLab: React.FC<LiveVisionLabProps> = ({
   onSelectSpecimen,
   onnxBuffer,
   onnxFileName,
+  bladeOnnxBuffer = null,
+  bladeOnnxFileName = null,
+  initialSubject,
+  onSubjectChange,
 }) => {
+  const [subject, setSubject] = useState<VisionSubject>(initialSubject ?? 'meat');
+
+  useEffect(() => {
+    if (initialSubject) {
+      setSubject(initialSubject);
+      setIsCustomUpload(false);
+      if (initialSubject === 'blade') setMode('spectral');
+    }
+  }, [initialSubject]);
+  const [bladeDemoKey, setBladeDemoKey] = useState<BladeDemoKey>('minor_chip');
+  const [bladeInfo, setBladeInfo] = useState<BladeInspectionResult | null>(null);
+  const [bladeOnnxRes, setBladeOnnxRes] = useState<{ anomalyProb: number; status: 'HEALTHY' | 'DEFECT_FLAGGED'; inputSize: number } | null>(null);
+  const [bladeRegionIdx, setBladeRegionIdx] = useState<number | null>(null);
   const [mode, setMode] = useState<VisionMode>('spectral');
   const [imageSrc, setImageSrc] = useState<string | null>(null);
   const [imageMime, setImageMime] = useState<string>('image/png');
@@ -87,10 +120,18 @@ export const LiveVisionLab: React.FC<LiveVisionLabProps> = ({
   const [onnxPcts, setOnnxPcts] = useState<Record<TissueClassKey, number> | null>(null);
   const [onnxInputSize, setOnnxInputSize] = useState<number>(96);
 
+  const [autoWhiteBalance, setAutoWhiteBalance] = useState(true);
+  const [offlineFallbackNote, setOfflineFallbackNote] = useState<string | null>(null);
+  const [videoSrc, setVideoSrc] = useState<string | null>(null);
+  const [videoName, setVideoName] = useState<string>('Uploaded Video');
+
   const [spectralInfo, setSpectralInfo] = useState<{
     brightness: number;
     sharpness: number;
+    qualityNote: string;
+    estimatedTier: string;
     pcts: Record<TissueClassKey, number>;
+    offlineRegions: OfflineRegionBox[];
   } | null>(null);
 
   const [channelGrayscale, setChannelGrayscale] = useState(false);
@@ -103,6 +144,9 @@ export const LiveVisionLab: React.FC<LiveVisionLabProps> = ({
   } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const videoInputRef = useRef<HTMLInputElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const redCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -113,8 +157,29 @@ export const LiveVisionLab: React.FC<LiveVisionLabProps> = ({
 
   const activeSpecimen = specimens[selectedSpecimenIdx] ?? null;
 
-  // Load specimen image whenever selection changes (unless user uploaded a custom photo)
+  const bladeMaskRef = useRef<HTMLCanvasElement | null>(null);
+
+  // Load specimen or synthetic blade image whenever subject / selection changes (unless custom upload)
   useEffect(() => {
+    if (subject === 'blade') {
+      if (!isCustomUpload) {
+        const url = generateSyntheticBladeDataUrl(bladeDemoKey);
+        const pretty: Record<BladeDemoKey, string> = {
+          healthy: 'Healthy Blade Baseline',
+          minor_chip: 'Minor Edge Chip',
+          major_chip: 'Major Edge Fracture',
+          rust: 'Rust / Oxide Surface',
+          glare: 'Glare / Occluded Edge',
+        };
+        setImageSrc(url);
+        setImageMime('image/png');
+        setImageLabel(`Blade Demo · ${pretty[bladeDemoKey]}`);
+        setAiResult(null);
+        setAiError(null);
+        setBladeRegionIdx(null);
+      }
+      return;
+    }
     if (!isCustomUpload && activeSpecimen) {
       setImageSrc(activeSpecimen.rgb);
       setImageMime('image/png');
@@ -123,15 +188,39 @@ export const LiveVisionLab: React.FC<LiveVisionLabProps> = ({
       setAiError(null);
       setSelectedRegionIdx(null);
     }
-  }, [activeSpecimen, isCustomUpload]);
+  }, [activeSpecimen, isCustomUpload, subject, bladeDemoKey]);
 
-  // Run spectral analyzer & optional ONNX whenever imageSrc changes
+  // Run spectral meat analyzer or blade edge CV analyzer & optional ONNX whenever imageSrc changes
   useEffect(() => {
     if (!imageSrc) return;
     const img = new Image();
     img.onload = () => {
       imgRef.current = img;
-      const spec = analyzeImageSpectral(img, 200);
+
+      if (subject === 'blade') {
+        const bRes = analyzeBladeInspection(img, 240);
+        bladeMaskRef.current = bRes.overlayCanvas;
+        setBladeInfo(bRes);
+        setBladeRegionIdx(null);
+        if (bladeOnnxBuffer) {
+          setLoadingOnnx(true);
+          setOnnxError(null);
+          runOnnxBladeDiff(bladeOnnxBuffer.slice(0), img, 96)
+            .then((res) => setBladeOnnxRes({ anomalyProb: res.anomalyProb, status: res.status, inputSize: res.inputSize }))
+            .catch((e) => {
+              setOnnxError(e instanceof Error ? e.message : 'Blade ONNX inference failed.');
+              setBladeOnnxRes(null);
+            })
+            .finally(() => setLoadingOnnx(false));
+        } else {
+          setBladeOnnxRes(null);
+        }
+        drawRgbChannels(img, channelGrayscale);
+        redrawOverlay();
+        return;
+      }
+
+      const spec = analyzeImageSpectral(img, 200, { autoWhiteBalance });
       spectralMaskRef.current = {
         canvas: spec.overlayCanvas,
         maskClasses: spec.maskClasses,
@@ -141,7 +230,10 @@ export const LiveVisionLab: React.FC<LiveVisionLabProps> = ({
       setSpectralInfo({
         brightness: spec.brightness,
         sharpness: spec.sharpness,
+        qualityNote: spec.qualityNote,
+        estimatedTier: spec.estimatedTier,
         pcts: spec.pcts,
+        offlineRegions: spec.offlineRegions,
       });
 
       if (onnxBuffer) {
@@ -168,7 +260,14 @@ export const LiveVisionLab: React.FC<LiveVisionLabProps> = ({
     };
     img.src = imageSrc;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [imageSrc, onnxBuffer]);
+  }, [imageSrc, onnxBuffer, bladeOnnxBuffer, autoWhiteBalance, subject]);
+
+  // Revoke any video object URL on change/unmount
+  useEffect(() => {
+    return () => {
+      if (videoSrc) URL.revokeObjectURL(videoSrc);
+    };
+  }, [videoSrc]);
 
   // Split currently loaded image into live R, G, and B channel canvases
   const drawRgbChannels = (img: HTMLImageElement, grayscale: boolean) => {
@@ -273,7 +372,27 @@ export const LiveVisionLab: React.FC<LiveVisionLabProps> = ({
     ctx.rect(0, 0, clipW, h);
     ctx.clip();
 
-    if (mode === 'spectral' && spectralMaskRef.current) {
+    if (subject === 'blade' && bladeMaskRef.current) {
+      ctx.globalAlpha = opacity;
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(bladeMaskRef.current, 0, 0, w, h);
+      ctx.globalAlpha = 1;
+      ctx.imageSmoothingEnabled = true;
+      if (bladeInfo) {
+        bladeInfo.regions.forEach((reg, idx) => {
+          const [ymin, xmin, ymax, xmax] = reg.box_2d;
+          const x0 = (xmin / 1000) * w;
+          const y0 = (ymin / 1000) * h;
+          const bw = Math.max(8, ((xmax - xmin) / 1000) * w);
+          const bh = Math.max(8, ((ymax - ymin) / 1000) * h);
+          const col = reg.kind === 'edge_nick' ? '#ef4444' : reg.kind === 'rust_oxide' ? '#f59e0b' : '#38bdf8';
+          const isSel = bladeRegionIdx === idx;
+          ctx.strokeStyle = isSel ? '#ffffff' : col;
+          ctx.lineWidth = isSel ? 3 : 1.75;
+          ctx.strokeRect(x0, y0, bw, bh);
+        });
+      }
+    } else if (mode === 'spectral' && spectralMaskRef.current) {
       const { maskClasses, w: mw, h: mh } = spectralMaskRef.current;
       const tmp = document.createElement('canvas');
       tmp.width = mw;
@@ -293,6 +412,18 @@ export const LiveVisionLab: React.FC<LiveVisionLabProps> = ({
       ctx.imageSmoothingEnabled = false;
       ctx.drawImage(tmp, 0, 0, w, h);
       ctx.imageSmoothingEnabled = true;
+      // Highlight selected offline region cluster if clicked
+      if (selectedRegionIdx !== null && spectralInfo?.offlineRegions[selectedRegionIdx]) {
+        const reg = spectralInfo.offlineRegions[selectedRegionIdx];
+        const [ymin, xmin, ymax, xmax] = reg.box_2d;
+        const x0 = (xmin / 1000) * w;
+        const y0 = (ymin / 1000) * h;
+        const bw = Math.max(8, ((xmax - xmin) / 1000) * w);
+        const bh = Math.max(8, ((ymax - ymin) / 1000) * h);
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2.5;
+        ctx.strokeRect(x0, y0, bw, bh);
+      }
     } else if (mode === 'onnx' && onnxMaskRef.current) {
       ctx.globalAlpha = opacity;
       ctx.imageSmoothingEnabled = false;
@@ -342,7 +473,51 @@ export const LiveVisionLab: React.FC<LiveVisionLabProps> = ({
   useEffect(() => {
     redrawOverlay();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, opacity, splitPct, activeLayers, aiResult, selectedRegionIdx]);
+  }, [mode, opacity, splitPct, activeLayers, aiResult, selectedRegionIdx, subject, bladeInfo, bladeRegionIdx]);
+
+  const handleVideoFileSelect = (file: File) => {
+    if (!file.type.startsWith('video/')) {
+      setAiError('Please choose a valid video file (MP4, WebM, or MOV).');
+      return;
+    }
+    setAiError(null);
+    setOfflineFallbackNote(null);
+    if (videoSrc) URL.revokeObjectURL(videoSrc);
+    const url = URL.createObjectURL(file);
+    setVideoSrc(url);
+    setVideoName(file.name);
+  };
+
+  const captureVideoFrameToRgb = () => {
+    const vid = videoRef.current;
+    if (!vid || !vid.videoWidth || !vid.videoHeight) {
+      setAiError('Play or scrub the video briefly so a frame is decoded first.');
+      return;
+    }
+    vid.pause();
+    const maxW = 960;
+    const scale = Math.min(1, maxW / vid.videoWidth);
+    const cw = Math.round(vid.videoWidth * scale);
+    const ch = Math.round(vid.videoHeight * scale);
+    const snap = document.createElement('canvas');
+    snap.width = cw;
+    snap.height = ch;
+    const ctx = snap.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(vid, 0, 0, cw, ch);
+    const dataUrl = snap.toDataURL('image/jpeg', 0.9);
+    setImageSrc(dataUrl);
+    setImageMime('image/jpeg');
+    setImageLabel(`${videoName} @ ${vid.currentTime.toFixed(1)}s`);
+    setIsCustomUpload(true);
+    setAiResult(null);
+    setAiError(null);
+    setSelectedRegionIdx(null);
+    setMode('spectral');
+    setOfflineFallbackNote(
+      'Video frame captured offline in browser and split into RGB channels + tissue mask.'
+    );
+  };
 
   const handleFileUpload = (file: File) => {
     if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
@@ -362,9 +537,16 @@ export const LiveVisionLab: React.FC<LiveVisionLabProps> = ({
       setIsCustomUpload(true);
       setAiResult(null);
       setAiError(null);
+      setOfflineFallbackNote(null);
       setSelectedRegionIdx(null);
-      setMode('ai-real');
-      runRealPhotoAnalysis(dataUrl, file.type);
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        setMode('spectral');
+        setOfflineFallbackNote(
+          'Offline detected — analyzed instantly in-browser with Smart Offline Vision (white-balance + texture + spatial fat classifier).'
+        );
+      } else {
+        setMode('spectral');
+      }
     };
     reader.readAsDataURL(file);
   };
@@ -373,8 +555,16 @@ export const LiveVisionLab: React.FC<LiveVisionLabProps> = ({
     const src = srcOverride ?? imageSrc;
     const mime = mimeOverride ?? imageMime;
     if (!src) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setMode('spectral');
+      setOfflineFallbackNote(
+        'No internet connection — switched automatically to Smart Offline Vision running inside your tablet browser.'
+      );
+      return;
+    }
     setLoadingAi(true);
     setAiError(null);
+    setOfflineFallbackNote(null);
     setMode('ai-real');
     try {
       const res = await fetch('/api/analyze-meat-photo', {
@@ -388,7 +578,12 @@ export const LiveVisionLab: React.FC<LiveVisionLabProps> = ({
       }
       setAiResult(data.analysis as AiAnalysisResult);
     } catch (e) {
-      setAiError(e instanceof Error ? e.message : 'Unable to reach vision analysis server.');
+      const msg = e instanceof Error ? e.message : 'Unable to reach vision analysis server.';
+      setAiError(null);
+      setMode('spectral');
+      setOfflineFallbackNote(
+        `Online AI Vision unavailable (${msg}). Showing Smart Offline Vision results computed locally inside your browser.`
+      );
     } finally {
       setLoadingAi(false);
     }
@@ -411,64 +606,223 @@ export const LiveVisionLab: React.FC<LiveVisionLabProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* Control Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-[#0b1830]">
+      {/* Subject Toggle: Meat Tissue Cut vs Blade Edge Inspection */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-2.5 dark:border-slate-800 dark:bg-[#0b1830]">
         <div className="flex flex-wrap items-center gap-2">
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="image/jpeg,image/png,image/webp"
-            className="hidden"
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) handleFileUpload(f);
-              e.target.value = '';
+          <button
+            type="button"
+            onClick={() => {
+              setSubject('meat');
+              setIsCustomUpload(false);
+              onSubjectChange?.('meat');
             }}
-          />
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-cyan-500 whitespace-nowrap"
+            className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+              subject === 'meat'
+                ? 'bg-cyan-600 text-white'
+                : 'border border-slate-300 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800'
+            }`}
           >
-            <Upload className="h-3.5 w-3.5" />
-            Upload Meat Photo
+            <Layers className="h-3.5 w-3.5" />
+            Meat Tissue Cut (6/8-Class)
           </button>
-
           <button
             type="button"
-            onClick={() => runRealPhotoAnalysis()}
-            disabled={!imageSrc || loadingAi}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/50 bg-cyan-500/10 px-3 py-2 text-xs font-medium text-cyan-800 hover:bg-cyan-500/20 disabled:opacity-50 dark:text-cyan-300 whitespace-nowrap"
+            onClick={() => {
+              setSubject('blade');
+              setIsCustomUpload(false);
+              setMode('spectral');
+              onSubjectChange?.('blade');
+            }}
+            className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+              subject === 'blade'
+                ? 'bg-amber-500 text-slate-950'
+                : 'border border-slate-300 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800'
+            }`}
           >
-            {loadingAi ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
-            Detect Tissues (AI Vision)
+            <Wrench className="h-3.5 w-3.5" />
+            Blade Edge Inspection (Nick / Rust / Glare)
           </button>
         </div>
+        <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+          {subject === 'blade'
+            ? bladeOnnxBuffer
+              ? `SiameseBladeDiff ONNX Ready: ${bladeOnnxFileName}`
+              : 'Offline Edge/Oxide CV Live · Optional blade_diff_v5.onnx'
+            : onnxBuffer
+              ? `ScratchUNetSE_v5 ONNX Ready: ${onnxFileName}`
+              : 'Smart Offline CV Live · Optional vision_unet_v5.onnx'}
+        </div>
+      </div>
 
-        {/* Model Mode Switcher */}
-        <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-900">
-          {(
-            [
-              { id: 'ai-real', label: 'AI Vision (Real Photos)', icon: <Sparkles className="h-3 w-3" /> },
-              { id: 'spectral', label: 'Pixel Spectral (Offline)', icon: <Eye className="h-3 w-3" /> },
-              { id: 'onnx', label: onnxBuffer ? 'TinyUNetV4 (ONNX Live)' : 'TinyUNetV4 (Upload ONNX)', icon: <Cpu className="h-3 w-3" /> },
-            ] as const
-          ).map((m) => (
+      {/* Control Strip (Tablet Touch-Friendly) */}
+      <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-[#0b1830]">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) handleFileUpload(f);
+                e.target.value = '';
+              }}
+            />
+            <input
+              ref={cameraInputRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) handleFileUpload(f);
+                e.target.value = '';
+              }}
+            />
+            <input
+              ref={videoInputRef}
+              type="file"
+              accept="video/*"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) handleVideoFileSelect(f);
+                e.target.value = '';
+              }}
+            />
+
             <button
-              key={m.id}
               type="button"
-              onClick={() => setMode(m.id)}
-              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
-                mode === m.id
-                  ? 'bg-white text-slate-900 shadow-sm dark:bg-cyan-600 dark:text-white'
-                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
-              }`}
+              onClick={() => cameraInputRef.current?.click()}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-cyan-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-cyan-500 whitespace-nowrap"
             >
-              {m.icon}
-              {m.label}
+              <Camera className="h-4 w-4" />
+              Take Photo (Rear Cam)
             </button>
-          ))}
+
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              Upload Photo
+            </button>
+
+            <button
+              type="button"
+              onClick={() => videoInputRef.current?.click()}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+            >
+              <Video className="h-3.5 w-3.5" />
+              Upload Video → RGB
+            </button>
+
+            <button
+              type="button"
+              onClick={() => runRealPhotoAnalysis()}
+              disabled={!imageSrc || loadingAi || subject === 'blade'}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-cyan-500/50 bg-cyan-500/10 px-3 py-2 text-xs font-semibold text-cyan-800 hover:bg-cyan-500/20 disabled:opacity-50 dark:text-cyan-300 whitespace-nowrap"
+            >
+              {loadingAi ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+              Online AI Vision
+            </button>
+          </div>
+
+          {/* Model Mode Switcher */}
+          <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-900">
+            {(subject === 'blade'
+              ? [
+                  { id: 'spectral' as const, label: 'Offline Blade CV', icon: <Eye className="h-3.5 w-3.5" /> },
+                  { id: 'onnx' as const, label: bladeOnnxBuffer ? 'SiameseBladeDiff (ONNX)' : 'Blade ONNX (.onnx)', icon: <Cpu className="h-3.5 w-3.5" /> },
+                ]
+              : [
+                  { id: 'spectral' as const, label: 'Offline Smart Vision', icon: <Eye className="h-3.5 w-3.5" /> },
+                  { id: 'ai-real' as const, label: 'Online AI Vision', icon: <Sparkles className="h-3.5 w-3.5" /> },
+                  { id: 'onnx' as const, label: onnxBuffer ? 'ScratchUNetSE_v5 (ONNX)' : 'ONNX (.onnx)', icon: <Cpu className="h-3.5 w-3.5" /> },
+                ]
+            ).map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => setMode(m.id)}
+                className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                  mode === m.id
+                    ? 'bg-white text-slate-900 shadow-sm dark:bg-cyan-600 dark:text-white'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                }`}
+              >
+                {m.icon}
+                {m.label}
+              </button>
+            ))}
+          </div>
         </div>
+
+        {/* Inline Video Frame Scrubber (when a video file is loaded) */}
+        {videoSrc && (
+          <div className="flex flex-col gap-3 rounded-lg border border-cyan-500/40 bg-cyan-50/50 p-3 sm:flex-row sm:items-center dark:bg-cyan-950/25">
+            <video
+              ref={videoRef}
+              src={videoSrc}
+              controls
+              playsInline
+              muted
+              className="max-h-40 w-full rounded border border-slate-700 bg-black sm:w-64"
+            />
+            <div className="flex-1 space-y-2 text-xs">
+              <div className="font-semibold text-slate-900 dark:text-white">
+                Video Loaded: {videoName}
+              </div>
+              <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                Scrub or pause on a clear frame, then tap <strong>Capture Frame → RGB</strong> to convert that exact video frame into R/G/B planes and segment tissues offline.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={captureVideoFrameToRgb}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-cyan-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-cyan-500"
+                >
+                  <Camera className="h-4 w-4" />
+                  Capture Frame → RGB &amp; Analyze
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVideoSrc(null)}
+                  className="inline-flex min-h-[40px] items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  Close Video
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Offline White Balance Toggle + Notice */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-2.5 text-[11px] dark:border-slate-800">
+          <label className="inline-flex cursor-pointer items-center gap-2 text-slate-700 dark:text-slate-300">
+            <input
+              type="checkbox"
+              checked={autoWhiteBalance}
+              onChange={(e) => setAutoWhiteBalance(e.target.checked)}
+              className="accent-cyan-600"
+            />
+            <span>Auto White-Balance (compensates warm butcher-shop LEDs in Offline Smart Vision)</span>
+          </label>
+          <span className="font-mono text-slate-500 dark:text-slate-400">
+            Works 100% offline in browser · Zero downloads
+          </span>
+        </div>
+
+        {offlineFallbackNote && (
+          <div className="flex items-start gap-2 rounded-lg border border-emerald-500/40 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-950 dark:bg-emerald-950/30 dark:text-emerald-100">
+            <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+            <span>{offlineFallbackNote}</span>
+          </div>
+        )}
       </div>
 
       {/* Main Asymmetric Inspection Stage */}
@@ -506,7 +860,11 @@ export const LiveVisionLab: React.FC<LiveVisionLabProps> = ({
               {loadingOnnx && (
                 <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-slate-950/75 text-xs text-cyan-300">
                   <Loader2 className="h-6 w-6 animate-spin" />
-                  <span>Running TinyUNetV4 ONNX in browser WASM…</span>
+                  <span>
+                    {subject === 'blade'
+                      ? 'Running SiameseBladeDiff ONNX in browser WASM…'
+                      : 'Running ScratchUNetSE_v5 ONNX in browser WASM…'}
+                  </span>
                 </div>
               )}
               <canvas
@@ -556,14 +914,24 @@ export const LiveVisionLab: React.FC<LiveVisionLabProps> = ({
               <span>{aiError}</span>
             </div>
           )}
-          {mode === 'onnx' && !onnxBuffer && (
+          {subject === 'blade' && mode === 'onnx' && !bladeOnnxBuffer && (
             <div className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-50 p-3 text-xs text-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
               <span>
-                No <code className="font-mono">vision_unet_v4.onnx</code> loaded yet. Run{' '}
-                <strong>Slaughterbot_v4_Colab.ipynb</strong> in Google Colab, download the exported{' '}
-                <code className="font-mono">vision_unet_v4.onnx</code>, and drop it into the{' '}
-                <strong>Load Colab Run / Weights</strong> bar above to execute real PyTorch segmentation inside your browser.
+                No <code className="font-mono">blade_diff_v5.onnx</code> loaded yet. Run{' '}
+                <strong>Slaughterbot_v5_Scratch_Colab.ipynb</strong> on free Colab T4, download{' '}
+                <code className="font-mono">blade_diff_v5.onnx</code>, and drop it into <strong>Load &amp; Save .onnx / .json</strong> above. Meanwhile, Offline Blade CV is running live on the image.
+              </span>
+            </div>
+          )}
+          {subject === 'meat' && mode === 'onnx' && !onnxBuffer && (
+            <div className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-50 p-3 text-xs text-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>
+                No <code className="font-mono">vision_unet_v5.onnx</code> loaded yet. Run{' '}
+                <strong>Slaughterbot_v5_Scratch_Colab.ipynb</strong> on free Colab T4, download{' '}
+                <code className="font-mono">vision_unet_v5.onnx</code>, and drop it into{' '}
+                <strong>Load &amp; Save .onnx / .json</strong> above to execute real from-scratch PyTorch segmentation inside your browser.
               </span>
             </div>
           )}
@@ -574,8 +942,44 @@ export const LiveVisionLab: React.FC<LiveVisionLabProps> = ({
             </div>
           )}
 
-          {/* Side-by-Side Synthetic Reference Strip (when viewing a dataset specimen) */}
-          {!isCustomUpload && activeSpecimen && (
+          {/* Blade Demo Selector Strip (when in Blade Edge Inspection mode) */}
+          {subject === 'blade' && (
+            <div className="rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-[#0b1830]">
+              <div className="mb-2 text-xs font-medium text-slate-600 dark:text-slate-300">
+                Quick-Test Synthetic Blade Conditions (or capture/upload a real steel blade photo above):
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {(
+                  [
+                    ['healthy', 'Healthy Blade'],
+                    ['minor_chip', 'Minor Nick'],
+                    ['major_chip', 'Major Chip'],
+                    ['rust', 'Rust / Oxide'],
+                    ['glare', 'Glare / Mist'],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => {
+                      setIsCustomUpload(false);
+                      setBladeDemoKey(key);
+                    }}
+                    className={`min-h-[36px] rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                      !isCustomUpload && bladeDemoKey === key
+                        ? 'border-amber-500 bg-amber-500/20 text-amber-900 dark:text-amber-200'
+                        : 'border-slate-300 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Side-by-Side Synthetic Reference Strip (when viewing a meat dataset specimen) */}
+          {subject === 'meat' && !isCustomUpload && activeSpecimen && (
             <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-[#0b1830]">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="font-semibold text-slate-900 dark:text-white">
@@ -607,7 +1011,7 @@ export const LiveVisionLab: React.FC<LiveVisionLabProps> = ({
           )}
 
           {/* Specimen Selector Strip */}
-          {specimens.length > 0 && (
+          {subject === 'meat' && specimens.length > 0 && (
             <div className="rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-[#0b1830]">
               <div className="mb-2 text-xs font-medium text-slate-500 dark:text-slate-400">
                 Or switch between loaded notebook test specimens:
@@ -638,8 +1042,115 @@ export const LiveVisionLab: React.FC<LiveVisionLabProps> = ({
           )}
         </div>
 
-        {/* Right: Tissue Breakdown, Layer Toggles & Region Inspector */}
+        {/* Right: Tissue Breakdown / Blade Inspection Diagnostics */}
         <div className="space-y-4 lg:col-span-5">
+          {subject === 'blade' && bladeInfo ? (
+            <>
+              <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-[#0b1830]">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      Offline Blade Edge CV · {bladeOnnxRes ? `SiameseBladeDiff ONNX (${bladeOnnxRes.inputSize}px)` : 'Pixel Differential Engine'}
+                    </div>
+                    <h3 className="mt-0.5 text-lg font-semibold text-slate-900 dark:text-white">
+                      {bladeInfo.decision === 'HALT_INSPECT'
+                        ? 'HALT & INSPECT BLADE'
+                        : bladeInfo.decision === 'REVIEW'
+                          ? 'MANUAL REVIEW NEEDED'
+                          : 'EDGE PROFILE CLEAR (VISUAL)'}
+                    </h3>
+                  </div>
+                  <div className="text-right font-mono tabular-nums">
+                    <div className={`text-2xl font-bold ${
+                      bladeInfo.decision === 'HALT_INSPECT'
+                        ? 'text-red-600 dark:text-red-400'
+                        : bladeInfo.decision === 'REVIEW'
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : 'text-emerald-600 dark:text-emerald-400'
+                    }`}>
+                      {bladeInfo.healthScore}/100
+                    </div>
+                    <div className="text-[10px] text-slate-500">HEALTH INDEX</div>
+                  </div>
+                </div>
+                <p className="mt-2 text-xs text-slate-700 dark:text-slate-300">{bladeInfo.summary}</p>
+                <div className="mt-3 grid grid-cols-2 gap-2 font-mono text-[11px] tabular-nums">
+                  <div className="rounded-lg bg-slate-50 px-2.5 py-2 dark:bg-slate-900/70">
+                    <span className="block text-[10px] text-slate-500">Edge Nicks Found</span>
+                    <strong className="text-slate-900 dark:text-white">{bladeInfo.nickCount} zone(s)</strong>
+                  </div>
+                  <div className="rounded-lg bg-slate-50 px-2.5 py-2 dark:bg-slate-900/70">
+                    <span className="block text-[10px] text-slate-500">Edge Uniformity</span>
+                    <strong className="text-slate-900 dark:text-white">{bladeInfo.edgeUniformityPct}%</strong>
+                  </div>
+                  <div className="rounded-lg bg-slate-50 px-2.5 py-2 dark:bg-slate-900/70">
+                    <span className="block text-[10px] text-slate-500">Oxide / Rust Cue</span>
+                    <strong className="text-amber-700 dark:text-amber-400">{bladeInfo.rustPct}%</strong>
+                  </div>
+                  <div className="rounded-lg bg-slate-50 px-2.5 py-2 dark:bg-slate-900/70">
+                    <span className="block text-[10px] text-slate-500">Glare / Uncertainty</span>
+                    <strong className="text-sky-700 dark:text-sky-400">{bladeInfo.glarePct}%</strong>
+                  </div>
+                </div>
+                {bladeOnnxRes && (
+                  <div className="mt-3 rounded-lg border border-cyan-500/40 bg-cyan-50/60 px-3 py-2 text-xs font-mono dark:bg-cyan-950/30">
+                    SiameseBladeDiff ONNX: <strong>{bladeOnnxRes.status}</strong> ({(bladeOnnxRes.anomalyProb * 100).toFixed(1)}% anomaly prob)
+                  </div>
+                )}
+                <p className="mt-2.5 text-[11px] text-slate-500 dark:text-slate-400">
+                  <strong>Optical Quality:</strong> {bladeInfo.qualityNote}
+                </p>
+              </div>
+
+              {bladeInfo.regions.length > 0 && (
+                <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-[#0b1830]">
+                  <div className="mb-2 flex items-center justify-between text-xs">
+                    <span className="font-semibold text-slate-900 dark:text-white">
+                      Flagged Blade Zones ({bladeInfo.regions.length})
+                    </span>
+                    <span className="font-mono text-[10px] text-slate-500">Tap to highlight</span>
+                  </div>
+                  <div className="max-h-56 space-y-1.5 overflow-y-auto pr-1">
+                    {bladeInfo.regions.map((reg, idx) => {
+                      const active = bladeRegionIdx === idx;
+                      const dot = reg.kind === 'edge_nick' ? '#ef4444' : reg.kind === 'rust_oxide' ? '#f59e0b' : '#38bdf8';
+                      return (
+                        <button
+                          key={`${reg.title}-${idx}`}
+                          type="button"
+                          onClick={() => setBladeRegionIdx(active ? null : idx)}
+                          className={`flex w-full min-h-[42px] items-start justify-between gap-2 rounded-lg border px-2.5 py-2 text-left text-xs transition-colors ${
+                            active
+                              ? 'border-amber-500 bg-amber-500/10'
+                              : 'border-slate-200 hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-900/60'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 font-medium text-slate-900 dark:text-slate-100">
+                              <span className="h-2.5 w-2.5 shrink-0 rounded-sm" style={{ backgroundColor: dot }} />
+                              <span className="truncate">{reg.title}</span>
+                            </div>
+                            <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">{reg.note}</div>
+                          </div>
+                          <span className="shrink-0 font-mono text-[11px] tabular-nums text-amber-700 dark:text-amber-400">
+                            {Math.round(reg.confidence * 100)}%
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex items-start gap-2 rounded-xl border border-amber-500/35 bg-amber-50/70 p-3 text-xs text-amber-950 dark:bg-amber-950/25 dark:text-amber-100">
+                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                <p>
+                  <strong>Safety Interlock Rule:</strong> Visual inspection supplements—never replaces—hardwired E-Stop circuits, magnetic guard switches, and inline food-grade metal detectors. Internal micro-fatigue cracks cannot be seen by RGB cameras.
+                </p>
+              </div>
+            </>
+          ) : (
+            <>
           {/* Active Summary Card */}
           <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-[#0b1830]">
             <div className="flex items-start justify-between gap-2">
@@ -648,7 +1159,7 @@ export const LiveVisionLab: React.FC<LiveVisionLabProps> = ({
                   {mode === 'ai-real'
                     ? 'AI Vision Inspection'
                     : mode === 'onnx'
-                      ? `TinyUNetV4 ONNX (${onnxInputSize}×${onnxInputSize})`
+                      ? `ScratchUNetSE_v5 ONNX (${onnxInputSize}×${onnxInputSize})`
                       : 'Offline Spectral Pixel Estimate'}
                 </div>
                 <h3 className="mt-0.5 text-lg font-semibold text-slate-900 dark:text-white">
@@ -661,11 +1172,15 @@ export const LiveVisionLab: React.FC<LiveVisionLabProps> = ({
                         : 'No Sample Loaded'}
                 </h3>
               </div>
-              {mode === 'ai-real' && aiResult && (
+              {mode === 'ai-real' && aiResult ? (
                 <span className="font-mono text-xs text-cyan-700 dark:text-cyan-400">
                   {formatTier(aiResult.estimatedTier)}
                 </span>
-              )}
+              ) : mode === 'spectral' && spectralInfo ? (
+                <span className="font-mono text-xs text-cyan-700 dark:text-cyan-400">
+                  {formatTier(spectralInfo.estimatedTier)}
+                </span>
+              ) : null}
             </div>
 
             {mode === 'ai-real' && aiResult ? (
@@ -680,13 +1195,22 @@ export const LiveVisionLab: React.FC<LiveVisionLabProps> = ({
                   </p>
                 )}
               </div>
+            ) : mode === 'spectral' && spectralInfo ? (
+              <div className="mt-2 space-y-1.5 text-xs text-slate-600 dark:text-slate-300">
+                <p>
+                  Running <strong>Smart Offline Vision</strong> directly in browser (Gray-World WB + Sobel texture + spatial Rim/Marbling/Seam fat separation). Zero internet needed.
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  <strong>Image Quality:</strong> {spectralInfo.qualityNote}
+                </p>
+              </div>
             ) : mode === 'ai-real' && !loadingAi ? (
               <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-                Upload any meat cut photograph or click <strong>Detect Tissues (AI Vision)</strong> to identify lean muscle, marbling fat, subcutaneous rim fat, intermuscular seam fat, cartilage, fascia, bone, and glare regions.
+                Upload or capture a meat cut photo and click <strong>Online AI Vision</strong>. If Wi-Fi drops, it automatically falls back to Smart Offline Vision in-browser.
               </p>
             ) : (
               <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-                Toggle any tissue class below to isolate fat types, cartilage, fascia, or bone on the canvas. Optical spectral mode runs locally offline; use AI Vision for real smartphone photos or upload <code className="font-mono">vision_unet_v4.onnx</code> from Colab.
+                Toggle any tissue class below to isolate fat types, cartilage, fascia, or bone on the canvas.
               </p>
             )}
 
@@ -775,48 +1299,57 @@ export const LiveVisionLab: React.FC<LiveVisionLabProps> = ({
             </div>
           </div>
 
-          {/* Detected Region List (AI Vision mode) */}
-          {mode === 'ai-real' && aiResult && aiResult.regions.length > 0 && (
-            <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-[#0b1830]">
-              <div className="mb-2.5 flex items-center justify-between text-xs">
-                <span className="font-semibold text-slate-900 dark:text-white">
-                  Detected Regions ({aiResult.regions.length})
-                </span>
-                <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                  Click to highlight
-                </span>
-              </div>
-              <div className="max-h-60 space-y-1.5 overflow-y-auto pr-1">
-                {aiResult.regions.map((reg, idx) => {
-                  const meta = TISSUE_META[reg.label] ?? TISSUE_META.uncertain_glare;
-                  const active = selectedRegionIdx === idx;
-                  return (
-                    <button
-                      key={`${reg.title}-${idx}`}
-                      type="button"
-                      onClick={() => setSelectedRegionIdx(active ? null : idx)}
-                      className={`flex w-full items-start justify-between gap-2 rounded-lg border px-2.5 py-2 text-left text-xs transition-colors ${
-                        active
-                          ? 'border-cyan-500 bg-cyan-500/10'
-                          : 'border-slate-200 hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-900/60'
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 font-medium text-slate-900 dark:text-slate-100">
-                          <span className="h-2 w-2 shrink-0 rounded-sm" style={{ backgroundColor: meta.color }} />
-                          <span className="truncate">{reg.title}</span>
+          {/* Detected Region List (Both AI Vision and Offline Smart Vision) */}
+          {(() => {
+            const regions =
+              mode === 'ai-real' && aiResult
+                ? aiResult.regions
+                : mode === 'spectral' && spectralInfo
+                  ? spectralInfo.offlineRegions
+                  : [];
+            if (regions.length === 0) return null;
+            return (
+              <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-[#0b1830]">
+                <div className="mb-2.5 flex items-center justify-between text-xs">
+                  <span className="font-semibold text-slate-900 dark:text-white">
+                    Detected Regions ({regions.length}) · {mode === 'ai-real' ? 'Online AI' : 'Offline CV'}
+                  </span>
+                  <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                    Tap to highlight
+                  </span>
+                </div>
+                <div className="max-h-60 space-y-1.5 overflow-y-auto pr-1">
+                  {regions.map((reg, idx) => {
+                    const meta = TISSUE_META[reg.label] ?? TISSUE_META.uncertain_glare;
+                    const active = selectedRegionIdx === idx;
+                    return (
+                      <button
+                        key={`${reg.title}-${idx}`}
+                        type="button"
+                        onClick={() => setSelectedRegionIdx(active ? null : idx)}
+                        className={`flex w-full min-h-[44px] items-start justify-between gap-2 rounded-lg border px-2.5 py-2 text-left text-xs transition-colors ${
+                          active
+                            ? 'border-cyan-500 bg-cyan-500/10'
+                            : 'border-slate-200 hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-900/60'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 font-medium text-slate-900 dark:text-slate-100">
+                            <span className="h-2.5 w-2.5 shrink-0 rounded-sm" style={{ backgroundColor: meta.color }} />
+                            <span className="truncate">{reg.title}</span>
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">{reg.note}</div>
                         </div>
-                        <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">{reg.note}</div>
-                      </div>
-                      <span className="shrink-0 font-mono text-[11px] tabular-nums text-cyan-700 dark:text-cyan-400">
-                        {Math.round(reg.confidence * 100)}%
-                      </span>
-                    </button>
-                  );
-                })}
+                        <span className="shrink-0 font-mono text-[11px] tabular-nums text-cyan-700 dark:text-cyan-400">
+                          {Math.round(reg.confidence * 100)}%
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* Ground-Truth Comparison (when viewing a synthetic specimen) */}
           {!isCustomUpload && activeSpecimen && (
@@ -836,6 +1369,8 @@ export const LiveVisionLab: React.FC<LiveVisionLabProps> = ({
                 <div className="flex justify-between"><span>WBSF Proxy</span><span>{activeSpecimen.WBSF}</span></div>
               </div>
             </div>
+          )}
+            </>
           )}
         </div>
       </div>
@@ -878,7 +1413,7 @@ export const LiveVisionLab: React.FC<LiveVisionLabProps> = ({
               step: '03',
               title: 'Resize & Letterbox',
               spec: '96×96 / 224×224',
-              text: 'Each still frame is cropped or padded to the fixed square dimensions required by TinyUNetV4 and MobileNetV3.',
+              text: 'Each still frame is cropped or padded to the fixed square dimensions required by ScratchUNetSE_v5, ConvNeXtMini, and SiameseBladeDiff.',
             },
             {
               step: '04',

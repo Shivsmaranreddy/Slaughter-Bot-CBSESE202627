@@ -2218,7 +2218,10 @@ export const DigitalTwin3D: React.FC<DigitalTwin3DProps> = ({
     <section className="space-y-4">
       {/* Main 3D Viewport Stage */}
       <div className="relative h-[62vh] min-h-[460px] max-h-[720px] w-full overflow-hidden rounded-xl border border-slate-300 bg-[#e6edf6] dark:border-slate-700/80 dark:bg-[#050c1b]">
-        <div ref={mountRef} className="h-full w-full cursor-grab active:cursor-grabbing" />
+        <div ref={mountRef} className="h-full w-full cursor-grab active:cursor-grabbing touch-none" />
+        <div className="pointer-events-none absolute bottom-2.5 left-3 z-10 rounded bg-slate-950/65 px-2.5 py-1 font-mono text-[10px] text-slate-200 backdrop-blur-sm">
+          1-finger drag: rotate · Pinch: zoom · 2-finger: pan
+        </div>
 
         {webglError && (
           <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-slate-900/90 p-6 text-center text-white">

@@ -1,0 +1,33 @@
+{
+  "format": "SB5-summary",
+  "source": "SYNTHETIC_ONLY",
+  "pretrained_weights": false,
+  "dataset_samples": 1200,
+  "max_closure_error": 4.44e-16,
+  "acoustic_mlp": {
+    "accuracy": 0.7056,
+    "macro_f1": 0.7082,
+    "ece": 0.1601,
+    "temperature": 2.5,
+    "train_ms": 710
+  },
+  "decision_stump_ensemble": {
+    "stump_accuracy": 0.6722,
+    "blended_ensemble_accuracy": 0.7389
+  },
+  "vision_onnx_status": "Run Slaughterbot_v5_Scratch_Colab.ipynb on free Colab T4 (~8-12 min) to train vision_unet_v5.onnx, vision_cls_v5.onnx & blade_diff_v5.onnx.",
+  "ablation_reference": [
+    {
+      "name": "Stumps Only (Audio)",
+      "acc": 67.2
+    },
+    {
+      "name": "Scratch MLP (Audio)",
+      "acc": 70.6
+    },
+    {
+      "name": "MLP + Stump Ensemble",
+      "acc": 73.9
+    }
+  ]
+}

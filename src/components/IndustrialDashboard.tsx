@@ -264,7 +264,7 @@ export const IndustrialDashboard: React.FC<IndustrialDashboardProps> = ({
             ['1. Physical Prototype', 'Frame, 2 belts, 4 motors, enclosure'],
             ['2. Virtual Digital Twin', 'Interactive 3D Three.js model'],
             ['3. Sensor Information', 'RGB, ultrasound, acoustic, rust'],
-            ['4. AI Decision-Making', 'MobileNetV3, U-Net, 5 agents'],
+            ['4. AI Decision-Making', 'ConvNeXtMini, U-Net SE v5, Blade CV, Audio v5 & RL'],
             ['5. Monitoring Dashboard', 'Gauges, alerts, logs & CSV'],
           ].map(([title, desc], idx) => (
             <div key={title} className="relative rounded-lg bg-slate-50 p-3 text-xs dark:bg-slate-900/70">

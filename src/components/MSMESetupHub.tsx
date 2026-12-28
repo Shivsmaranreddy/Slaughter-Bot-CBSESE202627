@@ -48,10 +48,11 @@ import {
   triggerBlobDownload,
 } from '../lib/zipBuilder';
 
-type MsmeSubTab = 'hardware' | 'connect' | 'models' | 'sop';
+export type MsmeSubTab = 'hardware' | 'connect' | 'models' | 'sop';
 
 interface MSMESetupHubProps {
   onNavigateTab: (tab: AppTab) => void;
+  initialSubTab?: MsmeSubTab;
 }
 
 const SOP_STORAGE_KEY = 'slaughterbot_msme_sop_v1';
@@ -72,31 +73,38 @@ const DEFAULT_SMART_MIX: Record<string, HardwareTierId> = {
   hmi: 'budget',
 };
 
-const BUNDLE_README_TEXT = `# Slaughter Bot — Pre-Run Outputs & MSME Guide
+const BUNDLE_README_TEXT = `# Slaughter Bot v5 — From-Scratch Model Pack & MSME Guide
 
-## Included Ready-to-Use Models (Trained & Verified)
+## Included Ready-to-Use Models (100% From Scratch · SYNTHETIC_ONLY)
+- exports/web/acoustic_model_v5.json — Calibrated Acoustic MLP (12 -> 32 ReLU -> 3, T=2.5) + Decision-Stump Ensemble (67.2% -> 70.6% -> 73.9% held-out)
+- reports/v5_metrics_summary.json — Verified split, closure error (4.44e-16), and ablation metrics
 - exports/web/rl_policies.json — Trained IPPO & MAPPO neural actors (6 -> 48 Tanh -> 4)
-- exports/web/acoustic_model.json — Trained AcousticBranch MLP (12 -> 32 ReLU -> 3, ~79.0% held-out accuracy)
-- data/synthetic/synthetic_meat_multimodal.csv — 240-row Mode A synthetic multimodal dataset
-- exports/web/exhibition_run.json — Complete interactive bundle powering every live tab in this web app
+- data/synthetic_meat_multimodal.csv — Synthetic multimodal dataset
+- exports/web/exhibition_run.json — Featured interactive specimens & B-mode pairings
 
-## Adding PyTorch Vision & ONNX Weights (.pt / .onnx)
-1. Download Slaughterbot_v4_Colab.ipynb from this app.
-2. Upload it to Google Colab (colab.research.google.com) -> Runtime -> Run all.
-3. Load the generated vision_unet_v4.onnx and exhibition_run.json in AI Lab -> Load Colab Run / .onnx.
+## Adding PyTorch Vision & Blade ONNX Weights (.onnx)
+1. Download Slaughterbot_v5_Scratch_Colab.ipynb from this app.
+2. Upload it to Google Colab (colab.research.google.com) -> GPU T4 -> Runtime -> Run all (~8-12 min).
+3. Load vision_unet_v5.onnx and blade_diff_v5.onnx in AI Lab -> Load & Save .onnx / .json (persisted in IndexedDB).
 
 NOTE: All synthetic priors are educational assumptions (SYNTHETIC_ONLY). Collect real labeled photos
 from your own cuts and lighting before commercial food-production decisions.`;
 
-const BUNDLE_BRIEF_TEXT = `# Slaughter Bot — MSME & Science Exhibition Technical Brief
+const BUNDLE_BRIEF_TEXT = `# Slaughter Bot v5 — MSME & Science Exhibition Technical Brief
 
-- Vision Segmentation: 6-class TinyUNetV4 (Lean, Marbling Fat, Subcutaneous Fat, Cartilage, Fascia, Bone) + MobileNetV3-Small classifier.
-- Acoustic Classifier: 12 FFT features -> 32 ReLU -> 3 tiers (held-out synthetic accuracy: 79.0%).
-- Multi-Agent RL Scheduling: IPPO vs MAPPO trained across 30 updates x 6 episodes (Normal, Heat Stress, Demand Surge, Budget Tight).
+- Vision Segmentation: 6-class ScratchUNetSE_v5 (Lean, Marbling, Subcutaneous Fat, Cartilage, Fascia, Bone) + ConvNeXtMini classifier (zero pretrained weights).
+- Blade Edge Inspection: Live offline differential Edge/Nick/Oxide/Glare CV + optional SiameseBladeDiff (blade_diff_v5.onnx) in Vision Models.
+- Acoustic Classifier: 12 FFT features -> calibrated 12->32->3 MLP (T=2.5, 70.6%) + Decision-Stump Ensemble (73.9% held-out vs 67.2% stumps-only).
+- Multi-Agent RL Scheduling: IPPO vs MAPPO trained across Normal, Heat Stress, Demand Surge, and Budget Tight scenarios.
 - Safety Architecture: E-Stop & guard switches MUST remain hardwired through a physical safety relay; software never bypasses hardware safety.`;
 
-export const MSMESetupHub: React.FC<MSMESetupHubProps> = ({ onNavigateTab }) => {
-  const [subTab, setSubTab] = useState<MsmeSubTab>('hardware');
+export const MSMESetupHub: React.FC<MSMESetupHubProps> = ({ onNavigateTab, initialSubTab }) => {
+  const [subTab, setSubTab] = useState<MsmeSubTab>(initialSubTab ?? 'hardware');
+  const [cameraFacing, setCameraFacing] = useState<'environment' | 'user'>('environment');
+
+  useEffect(() => {
+    if (initialSubTab) setSubTab(initialSubTab);
+  }, [initialSubTab]);
   const [selectedTiers, setSelectedTiers] = useState<Record<string, HardwareTierId>>(() => {
     try {
       const saved = localStorage.getItem(BOM_STORAGE_KEY);
@@ -133,6 +141,25 @@ export const MSMESetupHub: React.FC<MSMESetupHubProps> = ({ onNavigateTab }) => 
   const micStreamRef = useRef<MediaStream | null>(null);
   const micRafRef = useRef<number | null>(null);
   const [copiedCmd, setCopiedCmd] = useState(false);
+
+  // MSME ROI & Break-Even Calculator inputs
+  const [roiKgPerDay, setRoiKgPerDay] = useState(250);
+  const [roiPricePerKg, setRoiPricePerKg] = useState(680);
+  const [roiShrinkPctSaved, setRoiShrinkPctSaved] = useState(2.0);
+  const [roiWorkDays, setRoiWorkDays] = useState(26);
+  const [roiLaborSavedMonth, setRoiLaborSavedMonth] = useState(14000);
+
+  // Real Browser WebSerial USB Sensor/PLC Gateway connector (Chrome / Edge)
+  const [serialState, setSerialState] = useState<{
+    status: 'idle' | 'live' | 'err';
+    msg: string;
+    lastLine: string;
+  }>({
+    status: 'idle',
+    msg: 'Connect an Arduino / ESP32 / USB-RS485 sensor gateway directly via Chrome/Edge WebSerial (no Python needed).',
+    lastLine: '',
+  });
+  const serialPortRef = useRef<{ close: () => Promise<void> } | null>(null);
 
   // Loaded bundle data for in-app model & file explorer
   const [bundle, setBundle] = useState<ExhibitionRunBundle | null>(null);
@@ -268,16 +295,23 @@ export const MSMESetupHub: React.FC<MSMESetupHubProps> = ({ onNavigateTab }) => 
     triggerBlobDownload(new Blob([csv], { type: 'text/csv;charset=utf-8' }), 'slaughter_bot_msme_bom.csv');
   };
 
-  const toggleCameraTest = async () => {
-    if (camStreamRef.current) {
+  const toggleCameraTest = async (facingOverride?: 'environment' | 'user') => {
+    if (camStreamRef.current && !facingOverride) {
       camStreamRef.current.getTracks().forEach((t) => t.stop());
       camStreamRef.current = null;
       if (videoRef.current) videoRef.current.srcObject = null;
       setCamStatus({ state: 'idle', msg: 'Camera stopped.' });
       return;
     }
+    if (camStreamRef.current) {
+      camStreamRef.current.getTracks().forEach((t) => t.stop());
+      camStreamRef.current = null;
+    }
+    const facing = facingOverride ?? cameraFacing;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 640 }, height: { ideal: 360 } } });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: facing }, width: { ideal: 640 }, height: { ideal: 360 } },
+      });
       camStreamRef.current = stream;
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
@@ -287,7 +321,7 @@ export const MSMESetupHub: React.FC<MSMESetupHubProps> = ({ onNavigateTab }) => 
       const st = track.getSettings();
       setCamStatus({
         state: 'live',
-        msg: `Connected: ${track.label || 'USB Camera'} (${st.width ?? '?'}×${st.height ?? '?'})`,
+        msg: `Connected (${facing === 'environment' ? 'Rear' : 'Front'}): ${track.label || 'Camera'} (${st.width ?? '?'}×${st.height ?? '?'})`,
       });
     } catch (e) {
       setCamStatus({
@@ -337,9 +371,77 @@ export const MSMESetupHub: React.FC<MSMESetupHubProps> = ({ onNavigateTab }) => 
     }
   };
 
+  const toggleWebSerial = async () => {
+    if (serialPortRef.current) {
+      try {
+        await serialPortRef.current.close();
+      } catch {
+        // ignore close error
+      }
+      serialPortRef.current = null;
+      setSerialState({ status: 'idle', msg: 'WebSerial port disconnected.', lastLine: '' });
+      return;
+    }
+    const nav = navigator as unknown as {
+      serial?: {
+        requestPort: () => Promise<{
+          open: (opts: { baudRate: number }) => Promise<void>;
+          close: () => Promise<void>;
+          readable?: ReadableStream<Uint8Array>;
+        }>;
+      };
+    };
+    if (!nav.serial) {
+      setSerialState({
+        status: 'err',
+        msg: 'WebSerial is supported in desktop/Android Chrome & Edge over HTTPS. Use the Python Edge Bridge on Safari/iPad.',
+        lastLine: '',
+      });
+      return;
+    }
+    try {
+      const port = await nav.serial.requestPort();
+      await port.open({ baudRate: 115200 });
+      serialPortRef.current = port;
+      setSerialState({ status: 'live', msg: 'Connected at 115200 baud — listening for telemetry lines…', lastLine: '' });
+      if (port.readable) {
+        const reader = port.readable.getReader();
+        const dec = new TextDecoder();
+        let buf = '';
+        (async () => {
+          try {
+            while (serialPortRef.current) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              buf += dec.decode(value, { stream: true });
+              const lines = buf.split('\n');
+              buf = lines.pop() ?? '';
+              if (lines.length > 0) {
+                const latest = lines[lines.length - 1].trim();
+                if (latest) {
+                  setSerialState((s) => ({ ...s, status: 'live', lastLine: latest }));
+                }
+              }
+            }
+          } catch {
+            // port closed
+          } finally {
+            reader.releaseLock();
+          }
+        })();
+      }
+    } catch (e) {
+      setSerialState({
+        status: 'err',
+        msg: e instanceof Error ? `Serial connection cancelled/failed: ${e.message}` : 'Unable to open serial port.',
+        lastLine: '',
+      });
+    }
+  };
+
   const handleVerifiedZipDownload = async () => {
-    setDlState({ kind: 'busy', msg: 'Downloading & verifying ZIP magic bytes…' });
-    const res = await verifiedDownload('Slaughterbot_v4_PreRun_Outputs.zip', 'zip');
+    setDlState({ kind: 'busy', msg: 'Downloading & verifying v5 ZIP magic bytes…' });
+    const res = await verifiedDownload('Slaughterbot_v5_Scratch_ModelPack.zip', 'zip');
     if (res.ok) {
       setDlState({
         kind: 'ok',
@@ -385,30 +487,30 @@ export const MSMESetupHub: React.FC<MSMESetupHubProps> = ({ onNavigateTab }) => 
 
   const modelInventory = [
     {
-      name: 'TinyUNetV4 (6-Class Segmentation)',
-      role: 'Pixel mask: Lean, Marbling, Subcut. Fat, Cartilage, Fascia, Bone',
-      runtime: 'Browser ONNX / Colab PyTorch',
-      status: 'Needs Colab .onnx',
+      name: 'ScratchUNetSE_v5 (6-Class Segmentation)',
+      role: 'From-scratch pixel mask: Lean, Marbling, Subcut. Fat, Cartilage, Fascia, Bone',
+      runtime: 'Browser ONNX (IndexedDB) / Colab T4',
+      status: 'Train on Colab T4',
       inputOut: 'RGB (1×3×96×96) → 6-Class Mask',
-      metric: 'Train in Slaughterbot_v4_Colab.ipynb',
+      metric: 'Slaughterbot_v5_Scratch_Colab.ipynb (~8-12m)',
       targetTab: 'ai-lab' as AppTab,
     },
     {
-      name: 'MobileNetV3-Small (Texture Tier)',
-      role: 'Domain-randomized surface quality classification',
-      runtime: 'Colab PyTorch / Edge ONNX',
-      status: 'Needs Colab .pt',
-      inputOut: 'RGB (1×3×128×128) → Tier A/B/C',
-      metric: 'Recommended for Pi 5 / Jetson',
+      name: 'ConvNeXtMini & SiameseBladeDiff',
+      role: 'From-scratch texture tier classifier + blade edge/nick/rust diff check',
+      runtime: 'Browser ONNX / Offline Blade CV Live',
+      status: 'Offline CV Live',
+      inputOut: 'RGB Blade/Cut → Defect / Tier A-C',
+      metric: 'blade_diff_v5.onnx optional',
       targetTab: 'ai-lab' as AppTab,
     },
     {
-      name: 'AcousticBranch MLP (Live JS)',
-      role: '16 kHz tap & motor vibration signature classification',
+      name: 'v5 Acoustic MLP + Stump Ensemble (Live JS)',
+      role: '16 kHz tap & motor vibration signature classification (zero pretrained)',
       runtime: 'Live in Browser (Zero Install)',
       status: 'Ready Live',
-      inputOut: '12 FFT Features → 32 ReLU → 3 Tiers',
-      metric: '79.0% held-out synthetic acc',
+      inputOut: '12 FFT → Calibrated MLP (T=2.5) + Stumps',
+      metric: '67.2% → 70.6% → 73.9% held-out',
       targetTab: 'ai-lab' as AppTab,
     },
     {
@@ -728,6 +830,101 @@ export const MSMESetupHub: React.FC<MSMESetupHubProps> = ({ onNavigateTab }) => 
             })}
           </div>
 
+          {/* Indicative MSME ROI & Break-Even Estimator */}
+          {(() => {
+            const monthlyRevenue = roiKgPerDay * roiPricePerKg * roiWorkDays;
+            const shrinkSavings = monthlyRevenue * (roiShrinkPctSaved / 100);
+            const grossBenefit = shrinkSavings + roiLaborSavedMonth;
+            const estOpex = 9500; // typical midpoint consumables + power
+            const netMonthly = grossBenefit - estOpex;
+            const paybackMonths = netMonthly > 0 ? totals.mid / netMonthly : null;
+            return (
+              <div className="rounded-xl border border-cyan-500/35 bg-cyan-50/40 p-5 dark:bg-[#0b1f38]">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                      MSME ROI &amp; Payback Period Estimator (Indicative)
+                    </h3>
+                    <p className="text-xs text-slate-600 dark:text-slate-300">
+                      Adjust daily throughput and shrinkage assumptions to estimate break-even against your selected {formatInr(totals.mid)} hardware build.
+                    </p>
+                  </div>
+                  <div className="text-right font-mono tabular-nums">
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400">Est. Payback Period</div>
+                    <div className="text-2xl font-bold text-cyan-700 dark:text-cyan-400">
+                      {paybackMonths ? `${paybackMonths.toFixed(1)} mo` : 'N/A'}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5 text-xs">
+                  <label className="space-y-1">
+                    <span className="text-slate-600 dark:text-slate-300">Throughput (kg/day)</span>
+                    <input
+                      type="number"
+                      min={20}
+                      max={5000}
+                      value={roiKgPerDay}
+                      onChange={(e) => setRoiKgPerDay(Math.max(10, Number(e.target.value) || 0))}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono dark:border-slate-700 dark:bg-slate-900"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-slate-600 dark:text-slate-300">Avg Price (₹/kg)</span>
+                    <input
+                      type="number"
+                      min={100}
+                      max={2500}
+                      value={roiPricePerKg}
+                      onChange={(e) => setRoiPricePerKg(Math.max(50, Number(e.target.value) || 0))}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono dark:border-slate-700 dark:bg-slate-900"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-slate-600 dark:text-slate-300">Trim/Loss Saved (%)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={10}
+                      step={0.25}
+                      value={roiShrinkPctSaved}
+                      onChange={(e) => setRoiShrinkPctSaved(Math.max(0, Number(e.target.value) || 0))}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono dark:border-slate-700 dark:bg-slate-900"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-slate-600 dark:text-slate-300">Work Days / mo</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={31}
+                      value={roiWorkDays}
+                      onChange={(e) => setRoiWorkDays(Math.max(1, Math.min(31, Number(e.target.value) || 1)))}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono dark:border-slate-700 dark:bg-slate-900"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-slate-600 dark:text-slate-300">QC Labor Saved (₹/mo)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      step={1000}
+                      value={roiLaborSavedMonth}
+                      onChange={(e) => setRoiLaborSavedMonth(Math.max(0, Number(e.target.value) || 0))}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono dark:border-slate-700 dark:bg-slate-900"
+                    />
+                  </label>
+                </div>
+
+                <div className="mt-3 flex flex-wrap gap-x-6 gap-y-1 border-t border-cyan-500/20 pt-3 font-mono text-[11px] tabular-nums text-slate-700 dark:text-slate-300">
+                  <span>Shrinkage Saved: <strong>{formatInr(shrinkSavings)}/mo</strong></span>
+                  <span>Net After ~₹9.5k OpEx: <strong className={netMonthly > 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-600'}>{formatInr(netMonthly)}/mo</strong></span>
+                  <span className="text-slate-500 dark:text-slate-400">Planning estimate only — validate with plant accounting.</span>
+                </div>
+              </div>
+            );
+          })()}
+
           <p className="text-[11px] text-slate-500 dark:text-slate-400">
             Pricing disclaimer: Indicative India market ranges (2025–2026) compiled for MSME planning and exhibition budgeting. Actual quotes vary by brand, GST, import duty, food-safety certifications, installation labor, and cold-room civil works.
           </p>
@@ -745,23 +942,62 @@ export const MSMESetupHub: React.FC<MSMESetupHubProps> = ({ onNavigateTab }) => 
             </div>
           </div>
 
+          {/* Direct Browser WebSerial USB Sensor / PLC Gateway */}
+          <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-[#0b1830]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Direct WebSerial USB Sensor / PLC Gateway (Chrome &amp; Edge · Zero Python)
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">{serialState.msg}</p>
+              </div>
+              <button
+                type="button"
+                onClick={toggleWebSerial}
+                className={`min-h-[38px] rounded-lg px-3.5 py-1.5 text-xs font-semibold text-white whitespace-nowrap ${
+                  serialState.status === 'live' ? 'bg-rose-600 hover:bg-rose-500' : 'bg-cyan-600 hover:bg-cyan-500'
+                }`}
+              >
+                {serialState.status === 'live' ? 'Disconnect USB Port' : 'Connect USB Serial (115200)'}
+              </button>
+            </div>
+            {serialState.lastLine && (
+              <div className="mt-2.5 rounded-lg border border-emerald-500/30 bg-emerald-50/60 px-3 py-2 font-mono text-[11px] text-emerald-950 dark:bg-emerald-950/30 dark:text-emerald-200">
+                Latest Frame: {serialState.lastLine}
+              </div>
+            )}
+          </div>
+
           {/* Live Browser Hardware Readiness Tester */}
           <div className="grid gap-4 lg:grid-cols-2">
             <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-[#0b1830]">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-white">
                   <Camera className="h-4 w-4 text-cyan-600 dark:text-cyan-400" />
-                  Live USB Camera Test
+                  Live Tablet / USB Camera Test
                 </div>
-                <button
-                  type="button"
-                  onClick={toggleCameraTest}
-                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold text-white ${
-                    camStatus.state === 'live' ? 'bg-rose-600 hover:bg-rose-500' : 'bg-cyan-600 hover:bg-cyan-500'
-                  }`}
-                >
-                  {camStatus.state === 'live' ? 'Stop Camera' : 'Test Camera'}
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = cameraFacing === 'environment' ? 'user' : 'environment';
+                      setCameraFacing(next);
+                      if (camStatus.state === 'live') toggleCameraTest(next);
+                    }}
+                    className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                  >
+                    {cameraFacing === 'environment' ? 'Rear Cam' : 'Front Cam'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleCameraTest()}
+                    className={`min-h-[38px] rounded-lg px-3.5 py-1.5 text-xs font-semibold text-white ${
+                      camStatus.state === 'live' ? 'bg-rose-600 hover:bg-rose-500' : 'bg-cyan-600 hover:bg-cyan-500'
+                    }`}
+                  >
+                    {camStatus.state === 'live' ? 'Stop Camera' : 'Test Camera'}
+                  </button>
+                </div>
               </div>
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{camStatus.msg}</p>
               <div className="mt-3 flex h-48 items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-slate-950 dark:border-slate-800">
@@ -889,19 +1125,19 @@ export const MSMESetupHub: React.FC<MSMESetupHubProps> = ({ onNavigateTab }) => 
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
-                  onClick={() => verifiedDownload('Slaughterbot_v4_Colab.ipynb', 'ipynb')}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-600 px-3 py-2 text-xs font-semibold text-white hover:bg-cyan-500"
+                  onClick={() => verifiedDownload('Slaughterbot_v5_Scratch_Colab.ipynb', 'ipynb')}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-cyan-600 px-3 py-2 text-xs font-semibold text-white hover:bg-cyan-500"
                 >
                   <FileCode2 className="h-3.5 w-3.5" />
-                  Colab Notebook (.ipynb)
+                  v5 Scratch Notebook (.ipynb)
                 </button>
                 <button
                   type="button"
                   onClick={handleVerifiedZipDownload}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                 >
                   <Package className="h-3.5 w-3.5" />
-                  Verified ZIP (.zip)
+                  v5 Model Pack (.zip)
                 </button>
                 <button
                   type="button"
