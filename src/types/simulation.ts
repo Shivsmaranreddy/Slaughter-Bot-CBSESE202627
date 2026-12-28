@@ -10,7 +10,8 @@ export type AppTab =
   | 'experiments'
   | 'research'
   | 'existing-tech'
-  | 'student-report';
+  | 'student-report'
+  | 'msme-hub';
 
 export type CompositionViewMode = 'original' | 'segmented' | '3d-composition';
 

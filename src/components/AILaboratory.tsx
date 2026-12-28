@@ -28,6 +28,7 @@ import type {
   RlPoliciesJson,
   SyntheticDatasetRow,
 } from '../lib/slaughterbotEngine';
+import { verifiedDownload, buildFreshOutputsZipInBrowser } from '../lib/zipBuilder';
 
 type AISubTab =
   | 'live-vision'
@@ -83,6 +84,7 @@ export const AILaboratory: React.FC = () => {
   const [selectedSpecimenIdx, setSelectedSpecimenIdx] = useState(0);
   const [externalAcousticRow, setExternalAcousticRow] = useState<{ row: SyntheticDatasetRow; seed: number } | null>(null);
   const [loadMsg, setLoadMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [dlBusy, setDlBusy] = useState(false);
   const [isLoadingBundle, setIsLoadingBundle] = useState(true);
   const uploadRef = useRef<HTMLInputElement | null>(null);
 
@@ -202,22 +204,53 @@ export const AILaboratory: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <a
-              href="/api/download/Slaughterbot_v4_Colab.ipynb"
-              download="Slaughterbot_v4_Colab.ipynb"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-cyan-500 whitespace-nowrap"
+            <button
+              type="button"
+              disabled={dlBusy}
+              onClick={async () => {
+                setDlBusy(true);
+                const r = await verifiedDownload('Slaughterbot_v4_Colab.ipynb', 'ipynb');
+                setDlBusy(false);
+                setLoadMsg(
+                  r.ok
+                    ? { kind: 'ok', text: `Downloaded Slaughterbot_v4_Colab.ipynb (${(r.bytes / 1024).toFixed(0)} KB).` }
+                    : { kind: 'err', text: r.error }
+                );
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-cyan-500 disabled:opacity-60 whitespace-nowrap"
             >
               <FileCode2 className="h-3.5 w-3.5" />
               Download Notebook (.ipynb)
-            </a>
-            <a
-              href="/api/download/Slaughterbot_v4_PreRun_Outputs.zip"
-              download="Slaughterbot_v4_PreRun_Outputs.zip"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+            </button>
+            <button
+              type="button"
+              disabled={dlBusy}
+              onClick={async () => {
+                setDlBusy(true);
+                const r = await verifiedDownload('Slaughterbot_v4_PreRun_Outputs.zip', 'zip');
+                if (!r.ok) {
+                  // Auto-fallback to building a fresh MS-DOS PKZIP 2.0 archive directly in the browser
+                  const fb = await buildFreshOutputsZipInBrowser(
+                    '# Slaughter Bot — Pre-Run Outputs\n\nIncludes exhibition_run.json, rl_policies.json, acoustic_model.json, synthetic_meat_multimodal.csv, and Slaughterbot_v4_Colab.ipynb.',
+                    '# Slaughter Bot Brief\n\nAll synthetic metrics are labelled SYNTHETIC_ONLY for educational and planning use.',
+                    { origin: bundle?.origin ?? 'pre_run_bundle', seed: bundle?.seed ?? 42, rl_means: bundle?.rl?.means ?? [] }
+                  );
+                  setDlBusy(false);
+                  setLoadMsg(
+                    fb.ok
+                      ? { kind: 'ok', text: `Generated clean WinRAR-safe ZIP directly in browser (${fb.fileCount} files, ${(fb.bytes / 1024).toFixed(0)} KB).` }
+                      : { kind: 'err', text: `${r.error} Fallback error: ${fb.error}` }
+                  );
+                } else {
+                  setDlBusy(false);
+                  setLoadMsg({ kind: 'ok', text: `Verified & downloaded Outputs ZIP (${(r.bytes / 1024).toFixed(0)} KB).` });
+                }
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
             >
               <Package className="h-3.5 w-3.5" />
               Download Outputs (.zip)
-            </a>
+            </button>
             <input
               ref={uploadRef}
               type="file"
@@ -244,21 +277,26 @@ export const AILaboratory: React.FC = () => {
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3 text-[11px] dark:border-slate-800">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-500 dark:text-slate-400">
             <span className="font-medium text-slate-700 dark:text-slate-300">Individual files:</span>
-            {[
-              ['exhibition_run.json', 'Run Bundle'],
-              ['rl_policies.json', 'RL Weights'],
-              ['acoustic_model.json', 'Acoustic MLP'],
-              ['synthetic_meat_multimodal.csv', 'Dataset CSV'],
-            ].map(([fname, label]) => (
-              <a
+            {(
+              [
+                ['exhibition_run.json', 'Run Bundle', 'json'],
+                ['rl_policies.json', 'RL Weights', 'json'],
+                ['acoustic_model.json', 'Acoustic MLP', 'json'],
+                ['synthetic_meat_multimodal.csv', 'Dataset CSV', 'csv'],
+              ] as const
+            ).map(([fname, label, kind]) => (
+              <button
                 key={fname}
-                href={`/api/download/${fname}`}
-                download={fname}
+                type="button"
+                onClick={async () => {
+                  const r = await verifiedDownload(fname, kind);
+                  if (!r.ok) setLoadMsg({ kind: 'err', text: r.error });
+                }}
                 className="inline-flex items-center gap-1 text-cyan-700 hover:underline dark:text-cyan-400"
               >
                 <Download className="h-3 w-3" />
                 {label}
-              </a>
+              </button>
             ))}
           </div>
           <div className="text-slate-500 dark:text-slate-400">

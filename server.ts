@@ -117,7 +117,21 @@ async function start() {
       res.status(404).json({ error: 'Download artifact unavailable.' });
       return;
     }
-    res.download(found, filename);
+    const ext = path.extname(filename).toLowerCase();
+    const mimeByExt: Record<string, string> = {
+      '.zip': 'application/zip',
+      '.json': 'application/json; charset=utf-8',
+      '.csv': 'text/csv; charset=utf-8',
+      '.ipynb': 'application/x-ipynb+json; charset=utf-8',
+    };
+    const stat = fs.statSync(found);
+    res.setHeader('Content-Type', mimeByExt[ext] ?? 'application/octet-stream');
+    res.setHeader('Content-Length', String(stat.size));
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('Cache-Control', 'no-store, no-transform');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Accept-Ranges', 'none');
+    fs.createReadStream(found).pipe(res);
   });
 
   // Real meat photo multi-tissue inspection via server-side Gemini Interactions API

@@ -19,6 +19,7 @@ import { WorkingPrincipleStepper } from './components/WorkingPrincipleStepper';
 import { StudentReport } from './components/StudentReport';
 import { ExistingTechReport } from './components/ExistingTechReport';
 import { GoatToPlate } from './components/GoatToPlate';
+import { MSMESetupHub } from './components/MSMESetupHub';
 import { BatchReportModal } from './components/BatchReportModal';
 import { MUTTON_CUTS, MUTTON_CUT_MAP, type MuttonCutId } from './data/muttonCuts';
 import {
@@ -43,6 +44,7 @@ const NAV_TABS: { id: AppTab; label: string }[] = [
   { id: 'goat-to-plate', label: 'Goat to Plate' },
   { id: 'blade-health', label: 'Blade Health' },
   { id: 'ai-lab', label: 'AI Lab' },
+  { id: 'msme-hub', label: 'MSME Setup' },
   { id: 'dashboard', label: 'Dashboard' },
   { id: 'experiments', label: 'Experiments' },
   { id: 'research', label: 'Research' },
@@ -431,7 +433,7 @@ export default function App() {
           </button>
 
           {/* Zone 2: Single-line Desktop Navigation */}
-          <nav className="hidden lg:flex items-center gap-2.5 xl:gap-4 text-[11px] xl:text-xs font-medium">
+          <nav className="hidden lg:flex items-center gap-2 xl:gap-3 text-[11px] xl:text-xs font-medium">
             {NAV_TABS.map((t) => (
               <button
                 key={t.id}
@@ -619,6 +621,15 @@ export default function App() {
         )}
 
         {activeTab === 'ai-lab' && <AILaboratory />}
+
+        {activeTab === 'msme-hub' && (
+          <MSMESetupHub
+            onNavigateTab={(tab) => {
+              setActiveTab(tab);
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+          />
+        )}
 
         {activeTab === 'dashboard' && (
           <IndustrialDashboard
