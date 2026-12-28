@@ -1,0 +1,37 @@
+name: Android offline APK
+on:
+  push:
+    branches: [feature/offline-android-apk]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - run: bun install --frozen-lockfile
+      - run: bun add --exact @capacitor/core@7.4.3 @capacitor/android@7.4.3 @capacitor/cli@7.4.3
+      - run: bun run build
+      - run: |
+          test -f dist/data/acoustic_model_v5.json
+          test -f dist/downloads/rl_policies.json
+          if [ ! -d android ]; then bunx cap add android; fi
+          bunx cap sync android
+      - run: bash gradlew assembleDebug --no-daemon
+        working-directory: android
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SlaughterBot-offline-debug
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
