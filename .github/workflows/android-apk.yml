@@ -18,7 +18,9 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-35 build-tools;35.0.0"
       - run: bun install --frozen-lockfile
       - run: bun add --exact @capacitor/core@7.4.3 @capacitor/android@7.4.3 @capacitor/cli@7.4.3
       - run: bun run build
