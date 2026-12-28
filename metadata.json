@@ -1,0 +1,8 @@
+{
+  "name": "Remix SLAUGHTER BOT 3.1",
+  "description": "An AI-Powered Multimodal Meat Processing System with Digital Twin Technology, Intelligent Blade Health Monitoring and Automated Quality Control.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
